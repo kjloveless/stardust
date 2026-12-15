@@ -1,0 +1,42 @@
+name: Windows JavaScriptCore
+
+on:
+  workflow_dispatch:
+    inputs:
+      webkit_revision:
+        description: Full WebKit commit SHA to build and verify
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.18.0-dev.954+60635c2bd
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build JavaScriptCore
+        shell: pwsh
+        env:
+          STARDUST_WEBKIT_REVISION: ${{ inputs.webkit_revision }}
+        run: ./tools/build-windows-jsc.ps1 -Revision $env:STARDUST_WEBKIT_REVISION
+      - name: Build and verify Stardust
+        shell: pwsh
+        env:
+          STARDUST_WEBKIT_REVISION: ${{ inputs.webkit_revision }}
+        run: |
+          $runtime = Resolve-Path ".zig-cache/windows-jsc/$env:STARDUST_WEBKIT_REVISION/runtime"
+          zig build test smoke-jsc smoke-browser "-Djsc-dir=$runtime" -Doptimize=ReleaseSafe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stardust-windows-x64
+          path: zig-out/Stardust-windows-x64/
+          if-no-files-found: error

@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Stardust</title>
+<style>
+body { margin: 0; background: #f6f7fb; color: #20263d; line-height: 1.45 }
+main { max-width: 664px; margin: 92px auto 36px; padding: 0 24px }
+header { text-align: center; margin-bottom: 44px }
+h1 { font-size: 46px; line-height: 1.2; margin: 0 }
+.star { color: #5a54ca }
+p { margin: 8px 0 0; color: #626b80; font-size: 15px }
+h2 { margin: 0 0 12px; font-size: 16px }
+nav { display: flex; gap: 14px; flex-wrap: wrap }
+a { flex: 1 1 188px; padding: 18px; border: 1px solid #e2e5ee; border-radius: 14px; background: white;
+    text-decoration: none; color: #20263d; font-weight: bold; font-size: 15px }
+.domain { display: block; color: #697287; font-weight: normal; font-size: 13px; margin-top: 3px }
+.mark { display: block; width: 34px; background: #eae8ff; color: #5647bf; text-align: center;
+    line-height: 34px; border-radius: 10px; margin-bottom: 16px; font-size: 18px }
+#iana { background: #dff4f1; color: #146f70 }
+#example { background: #fceadf; color: #a14923 }
+#reading { margin-top: 26px; background: #ebedf6; padding: 20px; border-radius: 14px }
+#reading h2 { margin: 0 }
+#result { font-size: 14px; margin: 4px 0 14px }
+button { color: white; background: #5146b8; border: none; border-radius: 7px; font-weight: bold; font-size: 14px }
+@media (max-width: 660px) {
+    main { margin-top: 36px; padding: 0 18px }
+    header { margin-bottom: 28px }
+    a { flex: 0 0 100%; padding: 12px 16px }
+    .mark { display: inline-block; margin: 0 10px 0 0 }
+    .domain { display: none }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1><span class="star">✦</span> Stardust</h1>
+  <p>Enter an HTTPS address above or choose a site below.</p>
+</header>
+<h2>Quick links</h2>
+<nav>
+  <a href="https://www.google.com/imghp"><span class="mark">G</span>Google Images<span class="domain">google.com</span></a>
+  <a href="https://www.iana.org/help/example-domains"><span class="mark" id="iana">I</span>IANA<span class="domain">iana.org</span></a>
+  <a href="https://example.com/"><span class="mark" id="example">E</span>Example Domain<span class="domain">example.com</span></a>
+</nav>
+<section id="reading">
+  <h2>JavaScriptCore demo</h2>
+  <p id="result">Try a script in this local page’s sandbox.</p>
+  <button id="change">Run JavaScript</button>
+</section>
+</main>
+<script>
+const result = document.getElementById("result");
+let clicks = 0;
+document.getElementById("change").addEventListener("click", () => {
+  clicks += 1;
+  result.textContent = 'JavaScriptCore updated this text (' + clicks + ').';
+});
+</script>
+</body>
+</html>
