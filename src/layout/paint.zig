@@ -3,6 +3,8 @@ const html = @import("../html/document.zig");
 const rendering = @import("layout.zig");
 const Style = @import("../css/style.zig").Style;
 const forms = @import("../html/forms.zig");
+const sizing = @import("sizing.zig");
+const typography = @import("text.zig");
 const allocator = std.heap.c_allocator;
 const Rect = rendering.Rect;
 const Font = rendering.Font;
@@ -72,7 +74,7 @@ fn textArea(rect: Rect, style: Style, font: Font, multiline: bool) Rect {
 pub fn editor(layout: *const rendering.Layout, doc: *const html.Document, viewport: f32, id: NodeId) ?Editor {
     const control = doc.get(id).control orelse return null;
     if (!control.kind.editable()) return null;
-    for (layout.commands.items) |command| {
+    for (layout.commands) |command| {
         if (command.content != .field) continue;
         const field = command.content.field;
         if (field.id != id or !field.enabled) continue;
@@ -88,24 +90,45 @@ pub fn editor(layout: *const rendering.Layout, doc: *const html.Document, viewpo
     return null;
 }
 
-fn drawField(canvas: ?*anyopaque, doc: *const html.Document, viewport: f32, focused: bool, rect: Rect, id: NodeId, font: Font, enabled: bool) void {
+fn drawField(canvas: ?*anyopaque, doc: *const html.Document, viewport: f32, focused: bool, rect: Rect, spec: rendering.Field) void {
+    const id = spec.id;
+    const font = spec.font;
     const field = doc.get(id).control.?;
     const style = doc.cascade(id, viewport);
     const outline: u32 = if (focused) 0xff2563eb else style.border_color orelse 0xffaab2be;
     const button = field.kind == .submit or field.kind == .reset or field.kind == .button;
-    const background: u32 = if (!enabled) 0xffeaeef2 else style.background orelse if (button) @as(u32, 0xfff3f5f8) else 0xffffffff;
-    const radius: f32 = if (style.radius) |r| r.resolve(font.size, rect.width) else if (field.kind == .radio) rect.width / 2 else if (field.kind.editable() and style.border_width != null) 0 else 5;
+    const default_background: u32 = if (button) 0xfff3f5f8 else 0xffffffff;
+    const background: u32 = if (spec.enabled) style.background orelse default_background else 0xffeaeef2;
+    const radius: f32 = if (style.radius) |r|
+        r.resolve(font.size, rect.width)
+    else if (field.kind == .radio)
+        rect.width / 2
+    else if (field.kind.editable() and style.border_width != null) 0 else 5;
     const border = borderWidth(style, font, rect.width);
     const thickness = if (focused) @max(focusWidth, border) else border;
     platform_box(canvas, rect, background, outline, thickness, radius);
     // The native editor owns text, selection and the caret while focused.
     if (rect.width < 12 or (focused and field.kind.editable())) return;
 
+    const hint = field.kind.editable() and field.value().len == 0;
+    const color: u32 = if (hint or !spec.enabled) 0xff616975 else fieldColor(style, font);
+    const line_height = font.size * 1.35;
+    if (spec.label) |label| {
+        var y = rect.y + @max(0, (rect.height - label.count() * line_height) / 2);
+        for (label.lines) |line| {
+            if (y + line_height > rect.y + rect.height + 0.5) break;
+            const x = rect.x + (rect.width - line.width) / 2;
+            const ink = Rect{ .x = x, .y = y, .width = line.width, .height = line_height };
+            platform_text(canvas, ink, line.text.ptr, line.text.len, NativeFont.from(font), color);
+            y += line_height;
+        }
+        return;
+    }
+
     var scratch = std.heap.ArenaAllocator.init(allocator);
     defer scratch.deinit();
     const storage = scratch.allocator();
-    const hint = field.kind.editable() and field.value().len == 0;
-    var mask: [128]u8 = @splat('*');
+    const mask: [128]u8 = @splat('*');
     const value: []const u8 = switch (field.kind) {
         .checkbox, .radio => if (!field.checked) "" else if (field.kind == .radio) "●" else "✓",
         .select => if (forms.selected(doc, id)) |choice|
@@ -117,37 +140,22 @@ fn drawField(canvas: ?*anyopaque, doc: *const html.Document, viewport: f32, focu
         .password => if (hint) field.placeholder else mask[0..@min(mask.len, std.unicode.utf8CountCodepoints(field.value()) catch 0)],
         else => if (hint) field.placeholder else field.value(),
     };
-    const color: u32 = if (hint or !enabled) 0xff616975 else fieldColor(style, font);
     const indicator: f32 = if (field.kind == .select) 18 else 0;
     const toggle = field.kind == .checkbox or field.kind == .radio;
-    const padding: f32 = if (toggle) 2 else if (button) (rect.width - rendering.buttonLabelWidth(style, font, rect.width)) / 2 else 7;
+    const padding: f32 = if (toggle) 2 else if (button) (rect.width - sizing.buttonLabelWidth(style, font, rect.width)) / 2 else 7;
     const area = if (field.kind.editable()) textArea(rect, style, font, field.kind == .multiline) else rect;
-    var y = if (field.kind.editable()) area.y else rect.y + @max(0, (rect.height - font.size * 1.35) / 2);
-    const line_height = font.size * 1.35;
-    if (doc.get(id).tag == .button and font.wrap_text) {
-        const label_space = rect.width - padding * 2;
-        var lines = rendering.ButtonLines{ .remaining = value };
-        const count = lines.count(measure, font, label_space);
-        y = rect.y + @max(0, (rect.height - count * line_height) / 2);
-        while (lines.next(measure, font, label_space)) |line| {
-            if (y + line_height > rect.y + rect.height + 0.5) break;
-            const width = measure(line, font);
-            const x = rect.x + (rect.width - width) / 2;
-            platform_text(canvas, .{ .x = x, .y = y, .width = width, .height = line_height }, line.ptr, line.len, NativeFont.from(font), color);
-            y += line_height;
-        }
-        return;
-    }
+    var y = if (field.kind.editable()) area.y else rect.y + @max(0, (rect.height - line_height) / 2);
     const available = if (field.kind.editable()) area.width else rect.width - 2 * padding - indicator;
     var lines = std.mem.splitScalar(u8, value, '\n');
     while (y + line_height <= rect.y + rect.height + 0.5) {
         const line = if (field.kind == .multiline) lines.next() orelse break else value;
         const end = if (field.kind == .multiline) std.mem.indexOfScalar(u8, line, '\r') orelse line.len else line.len;
-        const text = rendering.fittingText(measure, line[0..end], font, available);
-        if (text.len != 0) {
-            const width = measure(text, font);
-            const x = if (field.kind.editable()) area.x else if (button or toggle) rect.x + @max(padding, (rect.width - width) / 2) else rect.x + padding;
-            platform_text(canvas, .{ .x = x, .y = y, .width = width, .height = line_height }, text.ptr, text.len, NativeFont.from(font), color);
+        const run = typography.fittingText(measure, line[0..end], font, available);
+        if (run.text.len != 0) {
+            const offset = if (button or toggle) @max(padding, (rect.width - run.width) / 2) else padding;
+            const x = if (field.kind.editable()) area.x else rect.x + offset;
+            const ink = Rect{ .x = x, .y = y, .width = run.width, .height = line_height };
+            platform_text(canvas, ink, run.text.ptr, run.text.len, NativeFont.from(font), color);
         }
         if (field.kind != .multiline) break;
         y += line_height;
@@ -161,7 +169,7 @@ fn drawField(canvas: ?*anyopaque, doc: *const html.Document, viewport: f32, focu
 pub fn draw(canvas: ?*anyopaque, layout: *const rendering.Layout, doc: *const html.Document, viewport: f32, focus: ?NodeId, top: f32, height: f32) void {
     if (layout.canvas != 0)
         platform_fill(canvas, .{ .x = 0, .y = top, .width = layout.width, .height = height }, layout.canvas);
-    for (layout.commands.items) |command| {
+    for (layout.commands) |command| {
         const rect = command.rect;
         if (rect.y + rect.height < top or rect.y > top + height) continue;
         const clip = command.needsClip();
@@ -178,7 +186,7 @@ pub fn draw(canvas: ?*anyopaque, layout: *const rendering.Layout, doc: *const ht
                     platform_fill(canvas, .{ .x = rect.x, .y = ink.y + run.font.size + 1, .width = rect.width, .height = 1 }, run.font.color);
             },
             .image => |image| platform_image_draw(canvas, rect, image),
-            .field => |field| drawField(canvas, doc, viewport, focus == field.id, rect, field.id, field.font, field.enabled),
+            .field => |field| drawField(canvas, doc, viewport, focus == field.id, rect, field),
         }
     }
 }

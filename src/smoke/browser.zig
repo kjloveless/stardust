@@ -229,8 +229,8 @@ fn checkVectorResources() !void {
     fixture_http.respond(icon.request.id, 200, "image/svg+xml", vector);
     const page = browser.page orelse return error.ExpectedVectorPage;
     const layout = &page.layout;
-    if (browser.firstResource() != null or layout.commands.items.len != 3) return error.VectorResourceCount;
-    for (layout.commands.items, 0..) |command, i| {
+    if (browser.firstResource() != null or layout.commands.len != 3) return error.VectorResourceCount;
+    for (layout.commands, 0..) |command, i| {
         if (command.content != .path or command.rect.width != @as(f32, if (i == 0) 18 else 10)) return error.VectorDimensions;
         if (i == 0) continue;
         const expected = page.doc.find(if (i == 1) "first" else "second") orelse return error.MissingVectorLink;
@@ -292,7 +292,7 @@ fn checkImageSources() !void {
 fn clickDocumentLink(id: []const u8) !void {
     const page = browser.page orelse return error.NoLinkDocument;
     const node = page.doc.find(id) orelse return error.MissingLink;
-    for (page.layout.hits.items) |hit| {
+    for (page.layout.hits) |hit| {
         if (hit.node != node) continue;
         app.browser_click(hit.rect.x + 1, hit.rect.y + 1);
         return;
@@ -328,7 +328,7 @@ fn checkPagedImages() !void {
     if (fetched != 20 or app.browser_probe_image_count() != 20) return error.GalleryMissingImages;
     var previous: ?Rect = null;
     var columns: usize = 0;
-    for (page.layout.commands.items) |command| {
+    for (page.layout.commands) |command| {
         if (command.content != .image) continue;
         if (previous) |rect| {
             if (command.rect.y == rect.y) {
@@ -338,11 +338,11 @@ fn checkPagedImages() !void {
         }
         previous = command.rect;
     }
-    if (columns == 0 or page.layout.hits.items.len < 20) return error.GalleryNotLinkedGrid;
+    if (columns == 0 or page.layout.hits.len < 20) return error.GalleryNotLinkedGrid;
     const wide_height = page.layout.height;
     app.browser_resize(340);
     if (page.layout.height <= wide_height or app.browser_probe_image_count() != 20) return error.GalleryNotResponsive;
-    for (page.layout.commands.items) |command| {
+    for (page.layout.commands) |command| {
         if (command.content == .image and (command.rect.x < 0 or command.rect.x + command.rect.width > 340))
             return error.GalleryOutsideWindow;
     }
@@ -353,7 +353,7 @@ fn checkPagedImages() !void {
     const last = "<title>Last page</title><link rel='Previous' href='?type=photo&amp;q=cats'>" ++
         "<a id=older href='?type=photo&amp;q=cats'>Earlier</a>";
     complete(200, "text/html", last);
-    if (browser.page.?.layout.hits.items.len != 1 or app.browser_has_page_link(true) or !app.browser_has_page_link(false))
+    if (browser.page.?.layout.hits.len != 1 or app.browser_has_page_link(true) or !app.browser_has_page_link(false))
         return error.WrongLastPageLinks;
     app.browser_follow_page_link(true);
     if (browser.pending != null) return error.InventedNextPage;
@@ -406,7 +406,7 @@ fn checkIconSubmit() !void {
             input.y != button.y + 1 or input.height != 35 or input.x + input.width + 1 != button.x)
             return error.MisplacedSubmit;
         var paths: usize = 0;
-        for (page.layout.commands.items) |command| {
+        for (page.layout.commands) |command| {
             if (command.content != .path) continue;
             const rect = command.rect;
             if (rect.width != 20 or rect.height != 20 or rect.x != button.x + 9 or rect.y != button.y + 8.5 or
@@ -496,7 +496,7 @@ fn checkHttpErrorDocuments() !void {
         const body = if (nav.mimeIs(std.mem.span(mime), "text/plain")) literal else "{\"error\":\"<b>Denied</b>\"}";
         complete(502, mime, body);
         const response = browser.page orelse return error.MissingErrorBody;
-        if (response.http_status != 502 or response.script.active() or browser.firstResource() != null or response.layout.commands.items.len == 0)
+        if (response.http_status != 502 or response.script.active() or browser.firstResource() != null or response.layout.commands.len == 0)
             return error.TextErrorNotRendered;
         const text = try response.doc.textContent(allocator, 0);
         defer allocator.free(text);
@@ -560,7 +560,7 @@ fn checkNavigation() !void {
     const first_page = "<title>First</title><p>First visit</p>";
     app.browser_address(first_url);
     complete(200, "text/html", first_page);
-    if (browser.page == null or browser.page.?.layout.commands.items.len == 0) return error.NoInitialLayout;
+    if (browser.page == null or browser.page.?.layout.commands.len == 0) return error.NoInitialLayout;
     if (browser.history.step(false) != null) return error.BlankStartupInHistory;
     if (@import("../layout/paint.zig").measure(" ", .{}) <= 0) return error.NativeFontLostSpace;
     app.browser_address("fixture.example/a");
@@ -606,13 +606,13 @@ fn checkNavigation() !void {
     var styled = false;
     var anchor: ?rendering.Hit = null;
     var link: ?rendering.Hit = null;
-    for (page.layout.commands.items) |command| {
+    for (page.layout.commands) |command| {
         if (command.content != .text) continue;
         const text = command.content.text;
         if (std.mem.eql(u8, text.value, "Hello")) styled = text.font.color == 0xffaabbcc and text.font.size == 20;
     }
     if (!styled) return error.StylesheetDidNotAffectLayout;
-    for (page.layout.hits.items) |hit| {
+    for (page.layout.hits) |hit| {
         const href = page.doc.get(hit.node).href;
         if (std.mem.eql(u8, href, "#content")) anchor = hit;
         if (std.mem.eql(u8, href, "next")) link = hit;

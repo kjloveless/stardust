@@ -244,7 +244,7 @@ pub export fn browser_probe_image_count() c_int {
     const page = browser.page orelse return 0;
     if (page.script.job != null or page.script.timer != null or page.script.fetches.items.len != 0) return -1;
     var count: c_int = 0;
-    for (page.layout.commands.items) |command| {
+    for (page.layout.commands) |command| {
         if (command.content == .image) count += 1;
     }
     return count;
@@ -254,6 +254,6 @@ export fn browser_probe_status() c_int {
     if (browser.pending != null) return 0;
     const page = browser.page orelse return 2;
     if (page.waiting_styles) return 0;
-    if (page.script.active() or page.layout.commands.items.len == 0) return 2;
+    if (page.script.active() or page.layout.commands.len == 0) return 2;
     return 1;
 }

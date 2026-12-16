@@ -265,7 +265,7 @@ fn checkControlledScript(comptime origin: []const u8) !void {
     fixture_http.respond(image_request.request.id, 200, "image/png", png);
     const image = page.doc.get(page.doc.images.items[0]).image orelse return error.NoDecodedImage;
     if (image.width != 160 or image.height != 96) return error.WrongImageSize;
-    for (page.layout.commands.items) |command| {
+    for (page.layout.commands) |command| {
         if (command.content == .image and command.content.image == image.handle) break;
     } else return error.NoImagePaintCommand;
 

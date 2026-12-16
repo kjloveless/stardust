@@ -193,7 +193,7 @@ pub fn end(self: *Browser, id: u32) void {
 pub const Key = enum(c_int) { tab = 1, backtab = 2, enter = 3, escape = 4, space = 5 };
 
 fn tab(self: *Browser, page: *Page, backward: bool) bool {
-    const fields = page.layout.fields.items;
+    const fields = page.layout.fields;
     if (fields.len == 0) return false;
     var next: usize = if (backward) fields.len - 1 else 0;
     if (self.focused_field) |id| {

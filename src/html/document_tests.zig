@@ -187,6 +187,30 @@ test "escaped selectors and layered declarations use document order, including l
     try std.testing.expectEqual(@as(f32, 20), style.height.?.value);
 }
 
+test "style cache follows appended nodes and invalidates provisional container widths" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var doc = try parser.parse(arena.allocator(),
+        \\<style>div { width:10px } @container (min-width:200px) { div { width:50px } }</style>
+        \\<section id=parent><div id=first></div></section>
+    , false);
+    var cache: StyleCache = .{};
+    doc.style_cache = &cache;
+    const parent = doc.find("parent").?;
+    const first = doc.find("first").?;
+    try std.testing.expectEqual(10, doc.cascade(first, 400).width.?.value);
+    try doc.setChildContainer(parent, 240);
+    try std.testing.expectEqual(50, doc.cascade(first, 400).width.?.value);
+
+    const added = try doc.append(parent, .{ .tag = .div, .name = "div" });
+    try doc.setChildContainer(parent, 120);
+    for ([_]NodeId{ first, added }) |id| try std.testing.expectEqual(10, doc.cascade(id, 400).width.?.value);
+    try doc.setChildContainer(parent, 240);
+    try std.testing.expectEqual(50, doc.cascade(added, 400).width.?.value);
+    try std.testing.expectEqual(10, doc.cascade(added, 800).width.?.value);
+    try std.testing.expect(doc.containerWidth(first) == null);
+}
+
 test "dimension variables use the nearest declaration with matching case and viewport" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

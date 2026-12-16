@@ -278,16 +278,30 @@ pub const Image = struct { handle: *anyopaque, width: f32, height: f32 };
 
 // Static pages batch layout updates as images arrive. A new stylesheet or a
 // viewport change invalidates computed styles, but decoding an image does not.
+// Node IDs are dense. Keep a small slot per node and allocate the larger
+// computed style only when needed. Reuse its storage across reflows.
 pub const StyleCache = struct {
+    const Slot = struct {
+        style: ?*css.Style = null,
+        valid: bool = false,
+        container: ?f32 = null,
+    };
+
     width: f32 = 0,
-    entries: std.AutoHashMapUnmanaged(NodeId, css.Style) = .empty,
+    slots: std.ArrayList(Slot) = .empty,
     variables: cascade_rules.VariableCache = .{},
-    containers: std.AutoHashMapUnmanaged(NodeId, f32) = .empty,
+
+    fn slot(self: *StyleCache, doc: *const Document, id: NodeId) !*Slot {
+        if (self.slots.items.len < doc.nodes.items.len) {
+            const added = doc.nodes.items.len - self.slots.items.len;
+            @memset(try self.slots.addManyAsSlice(doc.allocator, added), .{});
+        }
+        return &self.slots.items[id];
+    }
 
     fn clear(self: *StyleCache) void {
-        self.entries.clearRetainingCapacity();
+        for (self.slots.items) |*entry| entry.* = .{ .style = entry.style };
         self.variables.clear();
-        self.containers.clearRetainingCapacity();
     }
 };
 
@@ -487,7 +501,7 @@ pub const Document = struct {
 
     pub fn containerWidth(self: *const Document, id: NodeId) ?f32 {
         const cache = self.style_cache orelse return null;
-        return cache.containers.get(id);
+        return if (id < cache.slots.items.len) cache.slots.items[id].container else null;
     }
 
     // Intrinsic measurement can visit children before layout has established
@@ -497,21 +511,23 @@ pub const Document = struct {
         var child = self.get(id).first;
         while (child) |key| : (child = self.get(key).next) {
             if (self.get(key).tag == .text) continue;
-            const slot = try cache.containers.getOrPut(self.allocator, key);
-            if (slot.found_existing and slot.value_ptr.* == width) continue;
-            slot.value_ptr.* = width;
-            _ = cache.entries.remove(key);
+            const slot = try cache.slot(self, key);
+            if (slot.container == width) continue;
+            slot.container = width;
+            slot.valid = false;
             cache.variables.invalidate(key);
         }
     }
 
     pub fn cascade(self: *const Document, id: NodeId, viewport: f32) css.Style {
+        var slot: ?*StyleCache.Slot = null;
         if (self.style_cache) |cache| {
             if (cache.width != viewport) {
                 cache.width = viewport;
                 cache.clear();
             }
-            if (cache.entries.get(id)) |style| return style;
+            slot = cache.slot(self, id) catch null;
+            if (slot) |entry| if (entry.valid) return entry.style.?.*;
         }
         const node = self.get(id);
         var rules: cascade_rules.Cascade = .{};
@@ -519,7 +535,11 @@ pub const Document = struct {
         if (node.hidden or (eql(node.name, "dialog") and node.getAttribute("open") == null)) rules.style.display = .none;
         cascade_rules.applyRules(self, id, viewport, &rules);
         const computed = rules.compute(self, id, viewport);
-        if (self.style_cache) |cache| cache.entries.put(self.allocator, id, computed) catch {};
+        if (slot) |entry| {
+            if (entry.style == null) entry.style = self.allocator.create(css.Style) catch return computed;
+            entry.style.?.* = computed;
+            entry.valid = true;
+        }
         return computed;
     }
 };

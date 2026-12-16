@@ -180,7 +180,7 @@ pub fn pump(self: *Browser) void {
     if (page.static() and self.active == 0) finishImages(page);
     finishStyles(self, page);
     if (page.static() and !page.waiting_styles) {
-        for (page.layout.backgrounds.items) |image| {
+        for (page.layout.backgrounds) |image| {
             if (self.active >= capacity) break;
             if (image.requested) continue;
             image.requested = true;

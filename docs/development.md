@@ -26,7 +26,10 @@ Open [the layout tests](../src/layout/layout_tests.zig) and find that phrase. Th
 | Clicks, focus, form submission | [browser/input.zig](../src/browser/input.zig) handles input. [html/forms.zig](../src/html/forms.zig) builds form data. |
 | HTML | [html/tokens.zig](../src/html/tokens.zig) reads markup. [html/parser.zig](../src/html/parser.zig) builds the tree. |
 | CSS | [css/style.zig](../src/css/style.zig) defines values. [declarations.zig](../src/css/declarations.zig) parses properties. [sheet.zig](../src/css/sheet.zig) matches rules. [cascade.zig](../src/css/cascade.zig) picks winners. |
-| Box sizes or line breaks | [layout/sizing.zig](../src/layout/sizing.zig) measures content. [layout/text.zig](../src/layout/text.zig) fits text. |
+| Layout | [layout.zig](../src/layout/layout.zig) walks the document. [box.zig](../src/layout/box.zig) sets margins, padding, and borders. [flow.zig](../src/layout/flow.zig) moves and clips content and click targets together. |
+| Text and sizing | [sizing.zig](../src/layout/sizing.zig) measures content before placement. [text.zig](../src/layout/text.zig) fits text and button labels. |
+| Rows and columns | [rows.zig](../src/layout/rows.zig) places flex and grid items. [table.zig](../src/layout/table.zig) measures columns and aligns table cells. |
+| Images and controls | [replaced.zig](../src/layout/replaced.zig) positions images, SVGs, and form controls. [paint.zig](../src/layout/paint.zig) draws the result and positions the native editor. |
 | Missing images | [images/source.zig](../src/images/source.zig) picks a source. [browser/resource.zig](../src/browser/resource.zig) checks permissions and handles the response. |
 | URLs, cookies, caching | [net/navigation.zig](../src/net/navigation.zig), [net/cookies.zig](../src/net/cookies.zig), [browser/cache.zig](../src/browser/cache.zig) |
 | Window, drawing, HTTPS | [macOS](../src/platform/macos/) and [Windows](../src/platform/windows/) each have an app, graphics, and transport implementation. [platform.h](../src/platform/platform.h) defines the shared interface. |

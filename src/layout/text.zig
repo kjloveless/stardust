@@ -1,3 +1,4 @@
+//! Font inheritance, whitespace and UTF-8 line fitting for layout and paint.
 const std = @import("std");
 const html = @import("../html/document.zig");
 const css = @import("../css/style.zig");
@@ -82,61 +83,92 @@ pub fn styledFont(node: *const html.Node, style: css.Style, inherited: Font) Fon
     return font;
 }
 
-pub fn textRun(text: []const u8) []const u8 {
-    var end = @min(256, text.len);
-    while (end < text.len and text[end] & 0xc0 == 0x80) end -= 1;
+// Intrinsic sizing and line layout must agree on word boundaries. Keep
+// tabs and line breaks distinct so preformatted text can preserve them.
+pub fn nextToken(input: *[]const u8) ?[]const u8 {
+    const text = input.*;
+    if (text.len == 0) return null;
+    var end: usize = 1;
+    switch (text[0]) {
+        '\r' => if (text.len > 1 and text[1] == '\n') {
+            end = 2;
+        },
+        '\n', '\t' => {},
+        ' ', std.ascii.control_code.vt, std.ascii.control_code.ff => while (end < text.len and text[end] == ' ') : (end += 1) {},
+        else => while (end < text.len and !std.ascii.isWhitespace(text[end])) : (end += 1) {},
+    }
+    input.* = text[end..];
     return text[0..end];
 }
 
-pub fn fittingText(measure: Measure, text: []const u8, font: Font, available: f32) []const u8 {
-    const run = textRun(text);
-    if (run.len == 0 or available <= 0) return "";
-    if (measure(run, font) <= available) return run;
-    return run[0..fitPrefix(measure, run, font, available)];
-}
+pub const max_run_bytes = 256;
 
-// The whole run is known to overflow. Find the longest fitting prefix
-// without splitting a UTF-8 sequence. Clipping and wrapping share metrics.
-pub fn fitPrefix(measure: Measure, word: []const u8, font: Font, available: f32) usize {
-    var low: usize = 0;
-    var high = word.len;
-    while (low + 1 < high) {
-        const middle = low + (high - low) / 2;
-        var boundary = middle;
-        while (boundary > low and word[boundary] & 0xc0 == 0x80) boundary -= 1;
-        if (boundary == low) {
-            boundary += sequenceLength(word[boundary]);
-            if (boundary >= high) break;
-        }
-        if (measure(word[0..boundary], font) <= available) {
-            low = boundary;
-        } else {
-            high = boundary;
-        }
-    }
-    return low;
-}
+pub const Run = struct {
+    text: []const u8 = "",
+    width: f32 = 0,
 
-// Both native painters and layout consume exactly the same label lines.
-pub const ButtonLines = struct {
-    remaining: []const u8,
-
-    pub fn count(self: ButtonLines, measure: Measure, font: Font, available: f32) f32 {
-        var lines = self;
-        var total: f32 = 0;
-        while (lines.next(measure, font, available) != null) total += 1;
-        return total;
+    pub fn init(measure: Measure, text: []const u8, font: Font) Run {
+        var end = @min(max_run_bytes, text.len);
+        while (end < text.len and text[end] & 0xc0 == 0x80) end -= 1;
+        return .{ .text = text[0..end], .width = measure(text[0..end], font) };
     }
 
-    pub fn next(self: *ButtonLines, measure: Measure, font: Font, available: f32) ?[]const u8 {
-        const text = std.mem.trimStart(u8, self.remaining, " ");
-        var end = fittingText(measure, text, font, available).len;
-        if (end == 0) return null;
-        if (end < text.len and text[end] != ' ') {
-            if (std.mem.lastIndexOfScalar(u8, text[0..end], ' ')) |space| end = space;
+    // Retain the width from the binary search. Wrapping must consume at
+    // least one code point even if the line is narrower than one glyph.
+    pub fn fit(self: Run, measure: Measure, font: Font, room: f32, mode: enum { wrap, clip }) Run {
+        if (self.width <= room) return self;
+        const minimum = if (mode == .wrap) sequenceLength(self.text[0]) else 0;
+        if (minimum == self.text.len) return self;
+        var best: Run = .{};
+        var high = self.text.len;
+        while (best.text.len + 1 < high) {
+            const low = best.text.len;
+            var end = low + (high - low) / 2;
+            while (end > low and self.text[end] & 0xc0 == 0x80) end -= 1;
+            if (end == low) {
+                end += sequenceLength(self.text[end]);
+                if (end >= high) break;
+            }
+            const width = measure(self.text[0..end], font);
+            if (width <= room or end == minimum) {
+                best = .{ .text = self.text[0..end], .width = width };
+            } else high = end;
         }
-        self.remaining = text[end..];
-        return text[0..end];
+        return best;
+    }
+};
+
+pub fn fittingText(measure: Measure, text: []const u8, font: Font, available: f32) Run {
+    if (text.len == 0 or available <= 0) return .{};
+    return Run.init(measure, text, font).fit(measure, font, available, .clip);
+}
+
+// The layout arena owns both the label text and these slices into it.
+// Paint reuses the line breaks that determined the button's height.
+pub const ButtonLabel = struct {
+    lines: []const Run,
+
+    pub fn count(self: *const ButtonLabel) f32 {
+        return @floatFromInt(self.lines.len);
+    }
+
+    pub fn wrap(allocator: std.mem.Allocator, measure: Measure, label: []const u8, font: Font, available: f32) !*const ButtonLabel {
+        var lines: std.ArrayList(Run) = .empty;
+        var text = std.mem.trimStart(u8, label, " ");
+        while (text.len != 0) {
+            var run = fittingText(measure, text, font, available);
+            const end = run.text.len;
+            if (end == 0) break;
+            if (end < text.len and text[end] != ' ') {
+                if (std.mem.lastIndexOfScalar(u8, run.text, ' ')) |space|
+                    run = Run.init(measure, text[0..space], font);
+            }
+            try lines.append(allocator, run);
+            text = std.mem.trimStart(u8, text[run.text.len..], " ");
+        }
+        const result = try allocator.create(ButtonLabel);
+        result.* = .{ .lines = lines.items };
+        return result;
     }
 };
 
