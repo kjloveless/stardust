@@ -4,10 +4,10 @@ const Compile = Build.Step.Compile;
 
 pub fn install(b: *Build, app: *Compile, worker: *Compile) Build.LazyPath {
     const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), " \r\n\t");
-    objc(b, app.root_module, sdk, "macos", &.{
-        "AppKit", "CoreGraphics", "CoreText", "Foundation", "ImageIO", "WebKit",
+    objc(b, app.root_module, sdk, &.{ "macos", "macos_graphics", "macos_transport", "script_host_macos" }, &.{
+        "AppKit", "CoreGraphics", "CoreText", "Foundation", "ImageIO",
     });
-    objc(b, worker.root_module, sdk, "script_worker_macos", &.{ "Security", "CoreFoundation" });
+    objc(b, worker.root_module, sdk, &.{"script_worker_macos"}, &.{ "Security", "CoreFoundation" });
 
     // Sign the nested XPC service before sealing the app.
     const path = "Stardust.app";
@@ -19,15 +19,17 @@ pub fn install(b: *Build, app: *Compile, worker: *Compile) Build.LazyPath {
     return b.graph.path(.install_prefix, path ++ "/Contents/MacOS/Stardust");
 }
 
-fn objc(b: *Build, module: *Build.Module, sdk: []const u8, comptime source: []const u8, frameworks: []const []const u8) void {
-    const clang = b.addSystemCommand(&.{ "xcrun", "--sdk", "macosx", "clang" });
-    clang.addArgs(&.{ "-arch", "arm64", "-mmacosx-version-min=14.0" });
-    clang.addArgs(&.{ "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-c" });
-    clang.addFileArg(b.path("src/" ++ source ++ ".m"));
-    clang.addArgs(&.{ "-MMD", "-MF" });
-    _ = clang.addDepFileOutputArg(source ++ ".d");
-    clang.addArg("-o");
-    module.addObjectFile(clang.addOutputFileArg(source ++ ".o"));
+fn objc(b: *Build, module: *Build.Module, sdk: []const u8, comptime sources: []const []const u8, frameworks: []const []const u8) void {
+    inline for (sources) |source| {
+        const clang = b.addSystemCommand(&.{ "xcrun", "--sdk", "macosx", "clang" });
+        clang.addArgs(&.{ "-arch", "arm64", "-mmacosx-version-min=14.0" });
+        clang.addArgs(&.{ "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-c" });
+        clang.addFileArg(b.path("src/" ++ source ++ ".m"));
+        clang.addArgs(&.{ "-MMD", "-MF" });
+        _ = clang.addDepFileOutputArg(source ++ ".d");
+        clang.addArg("-o");
+        module.addObjectFile(clang.addOutputFileArg(source ++ ".o"));
+    }
     module.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
     module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
     for (frameworks) |framework| module.linkFramework(framework, .{});

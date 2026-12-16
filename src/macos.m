@@ -1,20 +1,8 @@
 #import <AppKit/AppKit.h>
-#import <CoreText/CoreText.h>
-#import <ImageIO/ImageIO.h>
-#import <WebKit/WebKit.h>
-#import <xpc/xpc.h>
+#import "macos.h"
 #include "script_platform.h"
 #include <stdio.h>
 #include <string.h>
-#include "platform.h"
-
-static NSString *String(const char *value) {
-    return value ? [NSString stringWithUTF8String:value] ?: @"" : @"";
-}
-
-static CGRect NativeRect(StardustRect rect) {
-    return CGRectMake(rect.x, rect.y, rect.width, rect.height);
-}
 
 static void previewLink(const char *url);
 
@@ -146,7 +134,7 @@ static void previewLink(const char *url);
 }
 @end
 
-@interface StardustApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, WKNavigationDelegate, WKDownloadDelegate>
+@interface StardustApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
 @property(strong) NSWindow *window;
 @property(strong) NSButton *back;
 @property(strong) NSButton *forward;
@@ -158,17 +146,6 @@ static void previewLink(const char *url);
 - (void)updateStatusArea;
 @property(strong) NSTextField *status;
 @property(strong) NSButton *errorCopyButton;
-@property(strong) NSButton *verifyButton;
-@property(strong) WKWebView *verification;
-@property uint64_t verificationGeneration;
-@property(copy) NSString *verificationURL;
-@property(copy) NSString *resultCSP;
-@property(copy) NSString *resultType;
-@property(strong) WKDownload *resultDownload;
-@property(strong) NSURL *resultDirectory;
-@property(strong) NSURL *resultURL;
-@property BOOL receivingResults;
-- (void)closeVerification;
 @property(strong) NSScrollView *scroll;
 @property(strong) PageView *page;
 @property float documentWidth;
@@ -205,26 +182,15 @@ static void openCache(void) {
     if (root) browser_cache_path([root stringByAppendingPathComponent:@"Stardust/http-v1"].fileSystemRepresentation);
 }
 
-static bool inspectImages;
-static NSURL *captureDirectory;
-static BOOL capturedResults;
-
-static void captureSearchResults(void) {
-    if (inspectImages) {
-        int count = browser_probe_image_count();
-        if (count >= 0) fprintf(stderr, "Rendered %d images. Previous link: %d. Next link: %d.\n",
-                                count, browser_has_page_link(false), browser_has_page_link(true));
+void logResponse(NSHTTPURLResponse *response, size_t length) {
+    const NSInteger status = response.statusCode;
+    if (probe && !benchmarking) {
+        NSURL *url = response.URL;
+        fprintf(stderr, "HTTPS %ld %s%s (%zu bytes)\n", (long)status, url.host.UTF8String ?: "",
+                url.path.UTF8String ?: "", length);
     }
-    if (!captureDirectory || capturedResults) return;
-    size_t length = 0;
-    const uint8_t *source = browser_image_result_html(&length);
-    if (!source || !length) return;
-    NSURL *file = [captureDirectory URLByAppendingPathComponent:@"results.html.txt"];
-    NSError *error = nil;
-    capturedResults = [[NSData dataWithBytes:source length:length] writeToURL:file options:NSDataWritingAtomic error:&error];
-    if (capturedResults) fprintf(stderr, "Local results fixture: %s\n", file.fileSystemRepresentation);
-    else fprintf(stderr, "Could not save the temporary results fixture.\n");
 }
+
 static NSString *initialAddress;
 
 @implementation StardustApp
@@ -289,7 +255,7 @@ static NSString *initialAddress;
     self.address.focusRingType = NSFocusRingTypeNone;
     self.address.font = [NSFont systemFontOfSize:13];
     self.well.field = self.address;
-    self.address.placeholderString = @"HTTPS address or images <query>";
+    self.address.placeholderString = @"HTTPS address";
     self.address.usesSingleLineMode = YES;
     self.address.lineBreakMode = NSLineBreakByTruncatingMiddle;
     self.address.target = self;
@@ -339,11 +305,6 @@ static NSString *initialAddress;
     self.errorCopyButton.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
     self.errorCopyButton.hidden = YES;
     [content addSubview:self.errorCopyButton];
-    self.verifyButton = [NSButton buttonWithTitle:@"Verify with Google" target:self action:@selector(verify:)];
-    self.verifyButton.frame = NSMakeRect(width - 174, 1, 166, 23);
-    self.verifyButton.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
-    self.verifyButton.hidden = YES;
-    [content addSubview:self.verifyButton];
 
     [self makeMenu];
     [self.window makeKeyAndOrderFront:nil];
@@ -385,7 +346,6 @@ static NSString *initialAddress;
     previous.target = next.target = self;
     previous.keyEquivalentModifierMask = next.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
     [items addItemWithTitle:@"JavaScriptCore Demo" action:@selector(demo:) keyEquivalent:@""].target = self;
-    [items addItemWithTitle:@"Save Image Results HTML…" action:@selector(saveImageResults:) keyEquivalent:@""].target = self;
     navigation.submenu = items;
     [main addItem:navigation];
     NSApp.mainMenu = main;
@@ -394,35 +354,13 @@ static NSString *initialAddress;
     (void)sender;
     return YES;
 }
-- (void)saveImageResults:(id)sender {
-    (void)sender;
-    size_t length = 0;
-    const uint8_t *bytes = browser_image_result_html(&length);
-    if (!bytes) {
-        self.status.stringValue = @"Open an image search result before saving its HTML.";
-        [self updateStatusArea];
-        return;
-    }
-    NSData *data = [NSData dataWithBytes:bytes length:length];
-    NSSavePanel *panel = NSSavePanel.savePanel;
-    panel.nameFieldStringValue = @"image-results.html.txt";
-    panel.message = @"Save the original Google search HTML for offline testing. It may contain private links and search details.";
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        if (response != NSModalResponseOK) return;
-        NSError *error = nil;
-        BOOL saved = [data writeToURL:panel.URL options:NSDataWritingAtomic error:&error];
-        self.status.stringValue = saved ? @"Saved the search HTML." : error.localizedDescription;
-        [self updateStatusArea];
-    }];
-}
 - (void)updateStatusArea {
     self.preview.hidden = YES;
-    BOOL empty = self.status.stringValue.length == 0 && self.verifyButton.hidden && self.errorCopyButton.hidden;
+    BOOL empty = self.status.stringValue.length == 0 && self.errorCopyButton.hidden;
     self.status.hidden = empty;
     CGFloat footer = empty ? 0 : 25;
     NSRect bounds = self.window.contentView.bounds;
     self.scroll.frame = NSMakeRect(0, footer, NSWidth(bounds), NSHeight(bounds) - 50 - footer);
-    self.verification.frame = self.scroll.frame;
     [self updatePage:-1];
 }
 - (void)windowDidBecomeKey:(NSNotification *)notification {
@@ -437,12 +375,6 @@ static NSString *initialAddress;
 - (void)controlTextDidBeginEditing:(NSNotification *)notification {
     (void)notification;
     self.well.needsDisplay = YES;
-}
-- (void)windowWillClose:(NSNotification *)notification {
-    (void)notification;
-    if (captureDirectory) [NSFileManager.defaultManager removeItemAtURL:captureDirectory error:nil];
-    captureDirectory = nil;
-    [self closeVerification];
 }
 - (void)windowDidResize:(NSNotification *)notification {
     (void)notification;
@@ -508,238 +440,11 @@ static NSString *initialAddress;
     [self.scroll reflectScrolledClipView:clip];
     [self.page setNeedsDisplay:YES];
 }
-
-- (void)closeVerification {
-    if (!self.verification) return;
-    self.verification.navigationDelegate = nil;
-    [self.verification stopLoading];
-    [self.verification removeFromSuperview];
-    self.verification = nil;
-    self.resultDownload.delegate = nil;
-    [self.resultDownload cancel:nil];
-    self.resultDownload = nil;
-    if (self.resultDirectory) [NSFileManager.defaultManager removeItemAtURL:self.resultDirectory error:nil];
-    self.resultDirectory = nil;
-    self.resultURL = nil;
-    self.resultCSP = nil;
-    self.resultType = nil;
-    self.receivingResults = NO;
-    self.verificationGeneration = 0;
-    self.scroll.hidden = NO;
-    self.verifyButton.title = @"Verify with Google";
-}
-
-- (void)verificationFailed:(NSString *)reason {
-    [self closeVerification];
-    self.status.stringValue = reason;
-    self.errorCopyButton.hidden = NO;
-    self.verifyButton.frame = NSMakeRect(NSWidth(self.window.contentView.bounds) - 268, 1, 166, 23);
-    [self.status setFrameSize:NSMakeSize(NSWidth(self.window.contentView.bounds) - 280, 17)];
-}
-
-- (void)verify:(id)sender {
-    (void)sender;
-    if (self.verification) {
-        [self closeVerification];
-        self.status.stringValue = @"Verification cancelled.";
-        return;
-    }
-    const uint64_t generation = browser_verification_generation();
-    NSURL *url = [NSURL URLWithString:self.verificationURL];
-    if (!url || !browser_verification_target(generation, url.absoluteString.UTF8String, false)) return;
-    WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
-    configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-    WKWebView *view = [[WKWebView alloc] initWithFrame:self.scroll.frame configuration:configuration];
-    view.autoresizingMask = self.scroll.autoresizingMask;
-    view.navigationDelegate = self;
-    self.verificationGeneration = generation;
-    self.verification = view;
-    self.errorCopyButton.hidden = YES;
-    self.verifyButton.frame = NSMakeRect(NSWidth(self.window.contentView.bounds) - 174, 1, 166, 23);
-    [self.status setFrameSize:NSMakeSize(NSWidth(self.window.contentView.bounds) - 192, 17)];
-    self.scroll.hidden = YES;
-    [self.window.contentView addSubview:view];
-    [self.window makeFirstResponder:view];
-    self.verifyButton.title = @"Cancel verification";
-    self.status.stringValue = @"Loading Google verification…";
-
-    NSMutableArray<NSHTTPCookie *> *cookies = [NSMutableArray array];
-    browser_verification_cookies(generation, (__bridge void *)cookies);
-    dispatch_group_t ready = dispatch_group_create();
-    for (NSHTTPCookie *cookie in cookies) {
-        dispatch_group_enter(ready);
-        [configuration.websiteDataStore.httpCookieStore setCookie:cookie completionHandler:^{
-            dispatch_group_leave(ready);
-        }];
-    }
-    dispatch_group_notify(ready, dispatch_get_main_queue(), ^{
-        if (self.verification != view || generation != browser_verification_generation()) return;
-        [view loadRequest:[NSURLRequest requestWithURL:url]];
-    });
-}
-
-static BOOL VerificationFrame(NSURL *url) {
-    if ([url.absoluteString isEqualToString:@"about:blank"]) return YES;
-    if (![url.scheme.lowercaseString isEqualToString:@"https"] || url.user || url.password ||
-        (url.port && url.port.integerValue != 443)) return NO;
-    return [@[@"www.google.com", @"www.recaptcha.net", @"www.gstatic.com", @"recaptcha.google.com"]
-        containsObject:url.host.lowercaseString] && [url.path hasPrefix:@"/recaptcha/"];
-}
-
-- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
-        decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
-    NSURL *url = action.request.URL;
-    BOOL allowed = NO;
-    if (view == self.verification && action.targetFrame && url && !self.receivingResults) {
-        const char *target = url.absoluteString.UTF8String;
-        allowed = action.targetFrame.isMainFrame
-            ? browser_verification_target(self.verificationGeneration, target, false) ||
-              ([action.request.HTTPMethod isEqualToString:@"GET"] &&
-               browser_verification_target(self.verificationGeneration, target, true))
-            : VerificationFrame(url);
-    }
-    decision(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
-}
-
-- (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
-        decisionHandler:(void (^)(WKNavigationResponsePolicy))decision {
-    NSURLResponse *response = navigation.response;
-    NSURL *url = response.URL;
-    if (view != self.verification || !url) {
-        decision(WKNavigationResponsePolicyCancel);
-        return;
-    }
-    if (!navigation.isForMainFrame) {
-        decision(VerificationFrame(url) ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
-        return;
-    }
-    const char *target = url.absoluteString.UTF8String;
-    if (browser_verification_target(self.verificationGeneration, target, false) && navigation.canShowMIMEType) {
-        decision(WKNavigationResponsePolicyAllow);
-        return;
-    }
-    // Transfer the redirected HTML to Zig before WebKit renders or executes it.
-    NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
-    if (browser_verification_target(self.verificationGeneration, target, true) && status >= 200 && status < 300 &&
-        [response.MIMEType.lowercaseString isEqualToString:@"text/html"] && response.expectedContentLength <= 2 * 1024 * 1024) {
-        self.resultType = [(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"Content-Type"];
-        self.resultCSP = [(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"Content-Security-Policy"];
-        self.receivingResults = YES;
-        self.status.stringValue = @"Loading image results…";
-        decision(WKNavigationResponsePolicyDownload);
-        return;
-    }
-    decision(WKNavigationResponsePolicyCancel);
-    [self verificationFailed:@"Google did not return a supported search document."];
-}
-
-- (void)webView:(WKWebView *)view navigationResponse:(WKNavigationResponse *)response didBecomeDownload:(WKDownload *)download {
-    if (view != self.verification || !self.receivingResults || !response.isForMainFrame || self.resultDownload) {
-        [download cancel:nil];
-        return;
-    }
-    self.resultDownload = download;
-    download.delegate = self;
-}
-
-- (void)download:(WKDownload *)download willPerformHTTPRedirection:(NSHTTPURLResponse *)response
-        newRequest:(NSURLRequest *)request decisionHandler:(void (^)(WKDownloadRedirectPolicy))decision {
-    decision(WKDownloadRedirectPolicyCancel);
-}
-
-- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
-        suggestedFilename:(NSString *)name completionHandler:(void (^)(NSURL *))complete {
-    if (self.resultDownload != download || !response.URL ||
-        !browser_verification_target(self.verificationGeneration, response.URL.absoluteString.UTF8String, true)) {
-        complete(nil);
-        return;
-    }
-    NSURL *directory = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
-    if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:NO
-            attributes:@{NSFilePosixPermissions: @0700} error:nil]) {
-        complete(nil);
-        [self verificationFailed:@"Could not prepare the search document."];
-        return;
-    }
-    self.resultURL = response.URL;
-    self.resultDirectory = directory;
-    complete([directory URLByAppendingPathComponent:@"results.html"]);
-}
-
-- (void)downloadDidFinish:(WKDownload *)download {
-    if (download != self.resultDownload) return;
-    NSURL *file = [self.resultDirectory URLByAppendingPathComponent:@"results.html"];
-    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:file error:nil];
-    NSData *html = [handle readDataUpToLength:2 * 1024 * 1024 + 1 error:nil];
-    [handle closeFile];
-    NSURL *url = self.resultURL;
-    uint64_t generation = self.verificationGeneration;
-    if (!html.length || html.length > 2 * 1024 * 1024) {
-        [self verificationFailed:@"Google returned an empty or oversized search document."];
-        return;
-    }
-    WKWebView *view = self.verification;
-    if (inspectImages) fprintf(stderr, "Received %zu bytes of search HTML after verification.\n", (size_t)html.length);
-    [view.configuration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
-        if (self.verification != view || self.resultDownload != download ||
-            !browser_verification_target(generation, url.absoluteString.UTF8String, true)) return;
-        __attribute__((objc_precise_lifetime)) NSMutableArray<NSString *> *fields = [NSMutableArray array];
-        for (NSHTTPCookie *cookie in cookies) {
-            NSString *domain = cookie.domain.lowercaseString;
-            if (![@[@"www.google.com", @".www.google.com", @".google.com"] containsObject:domain]) continue;
-            if (![cookie.path hasPrefix:@"/"] || [cookie.path containsString:@";"] ||
-                [cookie.name containsString:@";"] || [cookie.value containsString:@";"]) continue;
-            NSString *age = @"";
-            if (cookie.expiresDate) {
-                NSTimeInterval seconds = cookie.expiresDate.timeIntervalSinceNow;
-                if (seconds < 1) continue;
-                age = [NSString stringWithFormat:@"; Max-Age=%lld", (long long)seconds];
-            }
-            [fields addObject:[NSString stringWithFormat:@"%@=%@; Secure; Path=%@%@%@",
-                cookie.name, cookie.value, cookie.path, cookie.HTTPOnly ? @"; HttpOnly" : @"", age]];
-            if (fields.count == 32) break;
-        }
-        const char *headers[32];
-        for (NSUInteger i = 0; i < fields.count; i++) headers[i] = fields[i].UTF8String;
-        NSString *contentType = self.resultType;
-        NSString *csp = self.resultCSP;
-        self.resultDownload = nil;
-        [self closeVerification];
-        browser_verification_result(generation, url.absoluteString.UTF8String, html.bytes, html.length,
-                                    contentType.UTF8String, csp.UTF8String, headers, fields.count);
-        captureSearchResults();
-    }];
-}
-
-- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)data {
-    if (download == self.resultDownload) [self verificationFailed:error.localizedDescription];
-}
-- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
-    if (view == self.verification && !self.receivingResults)
-        self.status.stringValue = @"Complete the check on Google's page to return to your search.";
-}
-- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    if (view == self.verification && !self.receivingResults && error.code != NSURLErrorCancelled)
-        [self verificationFailed:error.localizedDescription];
-}
-- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self webView:view didFailNavigation:navigation withError:error];
-}
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
-    if (view == self.verification) [self verificationFailed:@"Google verification stopped. Try again."];
-}
 @end
-
-void platform_verification_cookie(void *context, const char *field) {
-    NSMutableArray *cookies = (__bridge NSMutableArray *)context;
-    NSURL *origin = [NSURL URLWithString:@"https://www.google.com/"];
-    [cookies addObjectsFromArray:[NSHTTPCookie cookiesWithResponseHeaderFields:@{@"Set-Cookie":String(field)} forURL:origin]];
-}
 
 void platform_state(const char *title, const char *url, bool back, bool forward, bool loading, const char *message) {
     if (probe && !loading && (!benchmarking || message[0]))
         fprintf(message[0] ? stderr : stdout, "%s\n", message[0] ? message : title);
-    if (inspectImages && !loading && message[0]) fprintf(stderr, "Stardust: %s\n", message);
     if (!app) return;
     NSString *name = String(title);
     app.window.title = [name isEqualToString:@"Stardust"] ? name : [name stringByAppendingString:@" — Stardust"];
@@ -750,15 +455,9 @@ void platform_state(const char *title, const char *url, bool back, bool forward,
     NSString *status = String(message);
     app.locationIcon.hidden = loading;
     if (loading) [app.spinner startAnimation:nil]; else [app.spinner stopAnimation:nil];
-    NSString *label = status;
-    if (![app.status.stringValue isEqualToString:label]) app.status.stringValue = label;
-    const uint64_t verification = browser_verification_generation();
-    if (app.verification && verification != app.verificationGeneration) [app closeVerification];
-    app.verificationURL = verification ? address : nil;
-    app.verifyButton.frame = NSMakeRect(NSWidth(app.window.contentView.bounds) - 174, 1, 166, 23);
-    app.verifyButton.hidden = verification == 0;
-    app.errorCopyButton.hidden = status.length == 0 || verification != 0;
-    [app.status setFrameSize:NSMakeSize(NSWidth(app.window.contentView.bounds) - (verification ? 192 : 118), 17)];
+    if (![app.status.stringValue isEqualToString:status]) app.status.stringValue = status;
+    app.errorCopyButton.hidden = status.length == 0;
+    [app.status setFrameSize:NSMakeSize(NSWidth(app.window.contentView.bounds) - 118, 17)];
     [app updateStatusArea];
 }
 
@@ -792,18 +491,38 @@ void platform_form_close(void) {
     [editor removeFromSuperview];
 }
 
-void platform_form_open(uint32_t id, StardustRect rect, int kind, const char *value, const char *hint, bool read_only) {
+void platform_form_position(StardustEditor style) {
+    PageView *page = app.page;
+    page.formContainer.frame = NativeRect(style.rect);
+    NSFont *font = StardustTextFont(style.font);
+    uint32_t rgb = style.color;
+    NSColor *ink = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
+        green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:(rgb >> 24) / 255.0];
+    page.formField.font = font;
+    page.formField.textColor = ink;
+    NSTextView *text = page.formText ?: (NSTextView *)page.formField.currentEditor;
+    text.font = font;
+    text.textColor = ink;
+    text.insertionPointColor = ink;
+    text.drawsBackground = NO;
+}
+
+void platform_form_open(uint32_t id, StardustEditor style, int kind, const char *value, const char *hint, bool read_only) {
     PageView *page = app.page;
     if (!page) return;
     platform_form_close();
     page.formNode = id;
+    StardustRect rect = style.rect;
     if (kind == 3) {
         NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NativeRect(rect)];
-        scroll.borderType = NSBezelBorder;
+        scroll.borderType = NSNoBorder;
+        scroll.drawsBackground = NO;
+        scroll.contentView.drawsBackground = NO;
         scroll.hasVerticalScroller = YES;
         scroll.autohidesScrollers = YES;
         NSTextView *text = [[NSTextView alloc] initWithFrame:scroll.contentView.bounds];
-        text.font = [NSFont systemFontOfSize:14];
+        text.focusRingType = NSFocusRingTypeNone;
+        text.textContainer.lineFragmentPadding = 0;
         text.richText = NO;
         text.usesFindBar = NO;
         text.editable = !read_only;
@@ -816,12 +535,16 @@ void platform_form_open(uint32_t id, StardustRect rect, int kind, const char *va
         page.formText = text;
         page.formContainer = scroll;
         [page addSubview:scroll];
+        platform_form_position(style);
         [page.window makeFirstResponder:text];
         return;
     }
     NSTextField *field = kind == 2 ? [[NSSecureTextField alloc] initWithFrame:NativeRect(rect)]
                                     : [[NSTextField alloc] initWithFrame:NativeRect(rect)];
-    field.font = [NSFont systemFontOfSize:14];
+    field.bordered = NO;
+    field.bezeled = NO;
+    field.drawsBackground = NO;
+    field.focusRingType = NSFocusRingTypeNone;
     field.usesSingleLineMode = YES;
     field.stringValue = String(value);
     field.placeholderString = String(hint);
@@ -832,12 +555,9 @@ void platform_form_open(uint32_t id, StardustRect rect, int kind, const char *va
     page.formContainer = field;
     [page addSubview:field];
     [page.window makeFirstResponder:field];
+    platform_form_position(style);
     NSText *editor = field.currentEditor;
     if (editor) [editor setSelectedRange:NSMakeRange(editor.string.length, 0)];
-}
-
-void platform_form_position(StardustRect rect) {
-    app.page.formContainer.frame = NativeRect(rect);
 }
 
 void platform_form_page_focus(void) {
@@ -872,407 +592,6 @@ uint32_t platform_form_choose(StardustRect rect, const StardustFormChoice *choic
     }
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(rect.x, rect.y + rect.height) inView:page];
     return target.selected;
-}
-
-static CTLineRef MakeLine(const char *text, size_t length, StardustFont style, uint32_t color) {
-    NSString *string = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
-    if (!string) return NULL;
-    CTFontRef font;
-    if (style.family == STARDUST_SERIF) font = CTFontCreateWithName(CFSTR("Times New Roman"), style.size, NULL);
-    else if (style.family == STARDUST_MONOSPACE) font = CTFontCreateWithName(CFSTR("Menlo"), style.size, NULL);
-    else font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, style.size, NULL);
-    CTFontSymbolicTraits traits = (style.italic ? kCTFontItalicTrait : 0) | (style.bold ? kCTFontBoldTrait : 0);
-    if (traits) {
-        CTFontRef variant = CTFontCreateCopyWithSymbolicTraits(font, 0, NULL, traits, traits);
-        if (variant) {
-            CFRelease(font);
-            font = variant;
-        }
-    }
-    CGColorRef ink = CGColorCreateSRGB(((color >> 16) & 255) / 255.0,
-        ((color >> 8) & 255) / 255.0, (color & 255) / 255.0, (color >> 24) / 255.0);
-    NSAttributedString *attributed = [[NSAttributedString alloc] initWithString:string attributes:@{
-        (__bridge NSString *)kCTFontAttributeName:(__bridge id)font,
-        (__bridge NSString *)kCTForegroundColorAttributeName:(__bridge id)ink
-    }];
-    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attributed);
-    CGColorRelease(ink);
-    CFRelease(font);
-    return line;
-}
-
-float platform_measure(const char *text, size_t len, StardustFont style) {
-    @autoreleasepool {
-        CTLineRef line = MakeLine(text, len, style, 0xff000000);
-        if (!line) return 0;
-        const float width = (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
-        CFRelease(line);
-        return width;
-    }
-}
-
-void platform_text(void *canvas, StardustRect rect, const char *text, size_t len, StardustFont style, uint32_t color) {
-    @autoreleasepool {
-        CTLineRef line = MakeLine(text, len, style, color);
-        if (!line) return;
-        CGContextRef context = canvas;
-        CGContextSaveGState(context);
-        CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
-        CGContextSetTextPosition(context, rect.x, rect.y + style.size);
-        CTLineDraw(line, context);
-        CGContextRestoreGState(context);
-        CFRelease(line);
-    }
-}
-
-void platform_push_clip(void *canvas, StardustRect rect) {
-    CGContextSaveGState(canvas);
-    CGContextClipToRect(canvas, NativeRect(rect));
-}
-
-void platform_pop_clip(void *canvas) {
-    CGContextRestoreGState(canvas);
-}
-
-void platform_fill(void *canvas, StardustRect rect, uint32_t color) {
-    CGContextRef context = canvas;
-    CGContextSetRGBFillColor(context, ((color >> 16) & 255) / 255.0,
-        ((color >> 8) & 255) / 255.0, (color & 255) / 255.0, (color >> 24) / 255.0);
-    CGContextFillRect(context, NativeRect(rect));
-}
-
-void platform_path(void *canvas, StardustRect rect, const StardustSegment *segments, size_t count, uint32_t fill) {
-    CGContextRef ctx = canvas;
-    CGContextSaveGState(ctx);
-    CGContextClipToRect(ctx, NativeRect(rect));
-    CGContextTranslateCTM(ctx, rect.x, rect.y);
-    CGContextSetRGBFillColor(ctx, ((fill >> 16) & 255) / 255., ((fill >> 8) & 255) / 255.,
-                            (fill & 255) / 255., (fill >> 24) / 255.);
-    CGContextBeginPath(ctx);
-    for (size_t i = 0; i < count; ++i) {
-        const StardustSegment s = segments[i];
-        switch (s.kind) {
-            case STARDUST_MOVE: CGContextMoveToPoint(ctx, s.x, s.y); break;
-            case STARDUST_LINE: CGContextAddLineToPoint(ctx, s.x, s.y); break;
-            case STARDUST_CUBIC: CGContextAddCurveToPoint(ctx, s.x1, s.y1, s.x2, s.y2, s.x, s.y); break;
-            case STARDUST_CLOSE: CGContextClosePath(ctx); break;
-        }
-    }
-    CGContextFillPath(ctx);
-    CGContextRestoreGState(ctx);
-}
-
-void platform_box(void *canvas, StardustRect rect, uint32_t background, uint32_t border, float thickness, float radius) {
-    if (rect.width <= 0 || rect.height <= 0) return;
-    if (radius == 0 && thickness == 0) {
-        platform_fill(canvas, rect, background);
-        return;
-    }
-    CGContextRef ctx = canvas;
-    const CGFloat limit = MIN(rect.width, rect.height) / 2;
-    const CGFloat stroke = MIN(thickness, limit);
-    const CGFloat corner = MAX(0, MIN(radius, limit) - stroke / 2);
-    CGRect box = CGRectInset(NativeRect(rect), stroke / 2, stroke / 2);
-    CGPathRef path = CGPathCreateWithRoundedRect(box, corner, corner, NULL);
-    CGContextSaveGState(ctx);
-    CGContextAddPath(ctx, path);
-    CGContextSetRGBFillColor(ctx, ((background >> 16) & 255) / 255., ((background >> 8) & 255) / 255.,
-                            (background & 255) / 255., (background >> 24) / 255.);
-    if (stroke > 0) {
-        CGContextSetLineWidth(ctx, stroke);
-        CGContextSetRGBStrokeColor(ctx, ((border >> 16) & 255) / 255., ((border >> 8) & 255) / 255.,
-                                  (border & 255) / 255., (border >> 24) / 255.);
-    }
-    CGContextDrawPath(ctx, stroke > 0 ? kCGPathFillStroke : kCGPathFill);
-    CGContextRestoreGState(ctx);
-    CGPathRelease(path);
-}
-
-void *platform_image_open(const uint8_t *bytes, size_t length, float *width, float *height) {
-    NSData *data = [NSData dataWithBytes:bytes length:length];
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-    if (!source) return NULL;
-    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
-    NSUInteger w = [properties[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
-    NSUInteger h = [properties[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
-    CGImageRef image = NULL;
-    if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
-        NSDictionary *options = @{ (__bridge NSString *)kCGImageSourceShouldCacheImmediately:@YES };
-        image = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)options);
-    }
-    CFRelease(source);
-    if (!image) return NULL;
-    *width = (float)CGImageGetWidth(image);
-    *height = (float)CGImageGetHeight(image);
-    return (void *)image;
-}
-
-void platform_image_close(void *image) {
-    CGImageRelease(image);
-}
-
-void platform_image_draw(void *canvas, StardustRect rect, void *image) {
-    CGContextRef context = canvas;
-    CGContextSaveGState(context);
-    CGContextTranslateCTM(context, rect.x, rect.y + rect.height);
-    CGContextScaleCTM(context, 1, -1);
-    CGContextDrawImage(context, CGRectMake(0, 0, rect.width, rect.height), image);
-    CGContextRestoreGState(context);
-}
-
-@interface Download : NSObject
-@property uint64_t identifier;
-@property(strong) NSURLSessionDataTask *task;
-@property size_t limit;
-@property(strong) NSMutableData *bytes;
-@property(strong) NSHTTPURLResponse *response;
-@property(copy) NSString *errorMessage;
-@end
-@implementation Download
-@end
-
-@interface Transport : NSObject <NSURLSessionDataDelegate>
-@property(strong) NSURLSession *session;
-@property(strong) NSMutableDictionary<NSNumber *, Download *> *active;
-@end
-
-static Transport *transport;
-
-// Drop the delegate entry before cancellation so an old completion cannot
-// consume a slot or deliver a response to a newer navigation.
-void platform_cancel_request(uint64_t identifier) {
-    for (NSNumber *key in transport.active.allKeys) {
-        Download *item = transport.active[key];
-        if (item.identifier != identifier) continue;
-        [transport.active removeObjectForKey:key];
-        [item.task cancel];
-        break;
-    }
-}
-
-@implementation Transport
-- (instancetype)init {
-    self = [super init];
-    if (!self) return nil;
-    self.active = [NSMutableDictionary dictionary];
-    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    configuration.URLCache = nil;
-    configuration.HTTPCookieStorage = nil;
-    configuration.URLCredentialStorage = nil;
-    configuration.HTTPShouldSetCookies = NO;
-    configuration.timeoutIntervalForRequest = 20;
-    configuration.timeoutIntervalForResource = 30;
-    self.session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:NSOperationQueue.mainQueue];
-    return self;
-}
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-        willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
-        completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    (void)session; (void)request;
-    self.active[@(task.taskIdentifier)].response = response;
-    completionHandler(nil);
-}
-static BOOL skipResponseBody(NSInteger status) {
-    switch (status) {
-        case 301: case 302: case 303: case 304: case 307: case 308:
-            return YES;
-        default:
-            return NO;
-    }
-}
-
-- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task
-        didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
-    (void)session;
-    Download *download = self.active[@(task.taskIdentifier)];
-    if (!download || ![response isKindOfClass:NSHTTPURLResponse.class]) {
-        completionHandler(NSURLSessionResponseCancel);
-        return;
-    }
-    download.response = (NSHTTPURLResponse *)response;
-    const NSInteger status = download.response.statusCode;
-    if (skipResponseBody(status)) {
-        completionHandler(NSURLSessionResponseCancel);
-        return;
-    }
-    if (response.expectedContentLength > (int64_t)download.limit) {
-        download.errorMessage = @"The response exceeded the download limit.";
-        completionHandler(NSURLSessionResponseCancel);
-    } else {
-        completionHandler(NSURLSessionResponseAllow);
-    }
-}
-- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
-    (void)session;
-    Download *download = self.active[@(task.taskIdentifier)];
-    if (!download) return;
-    if (data.length > download.limit - download.bytes.length) {
-        download.errorMessage = @"The response exceeded the download limit.";
-        [task cancel];
-        return;
-    }
-    [download.bytes appendData:data];
-}
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    (void)session;
-    NSNumber *key = @(task.taskIdentifier);
-    Download *download = self.active[key];
-    if (!download) return;
-    [self.active removeObjectForKey:key];
-    const NSInteger status = download.response.statusCode;
-    NSString *problem = download.errorMessage;
-    if (inspectImages) fprintf(stderr, "HTTPS %ld (%zu bytes, %s)\n", (long)status,
-                               (size_t)download.bytes.length, download.response.textEncodingName.UTF8String ?: "no charset");
-    if (probe && !benchmarking) {
-        NSURL *url = download.response.URL;
-        fprintf(stderr, "HTTPS %ld %s%s (%zu bytes)\n", (long)status, url.host.UTF8String ?: "",
-                url.path.UTF8String ?: "", (size_t)download.bytes.length);
-    }
-    if (!problem && error && !(skipResponseBody(status) && error.code == NSURLErrorCancelled)) {
-        problem = error.localizedDescription;
-    }
-    // Pass Foundation's combined field intact for cookie-date parsing in Zig.
-    __attribute__((objc_precise_lifetime)) NSString *setCookie = [download.response valueForHTTPHeaderField:@"Set-Cookie"];
-    const char *cookieValue = setCookie.UTF8String;
-    if (cookieValue && strlen(cookieValue) != [setCookie lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) cookieValue = NULL;
-    const char *setCookies[] = { cookieValue };
-    StardustCacheHeaders headers = {
-        [download.response valueForHTTPHeaderField:@"Cache-Control"].UTF8String,
-        [download.response valueForHTTPHeaderField:@"Vary"].UTF8String,
-        [download.response valueForHTTPHeaderField:@"ETag"].UTF8String,
-        [download.response valueForHTTPHeaderField:@"Last-Modified"].UTF8String,
-        [download.response valueForHTTPHeaderField:@"Date"].UTF8String,
-        [download.response valueForHTTPHeaderField:@"Age"].UTF8String,
-        [download.response valueForHTTPHeaderField:@"Expires"].UTF8String,
-    };
-    browser_network_response(download.identifier, (unsigned)status,
-        [download.response valueForHTTPHeaderField:@"Location"].UTF8String,
-        [download.response valueForHTTPHeaderField:@"Content-Type"].UTF8String,
-        download.bytes.bytes, download.bytes.length, problem.UTF8String,
-        [download.response valueForHTTPHeaderField:@"Content-Security-Policy"].UTF8String,
-        setCookies[0] ? setCookies : NULL, setCookies[0] ? 1 : 0, &headers);
-    captureSearchResults();
-}
-@end
-
-bool platform_request(uint64_t id, const char *url, size_t limit, const uint8_t *body, size_t body_length, const char *cookie, const char *etag, const char *modified) {
-    if (!transport) transport = [[Transport alloc] init];
-    if (transport.active.count >= 24) return false;
-    NSURL *target = [NSURL URLWithString:String(url)];
-    if (!target || ![target.scheme.lowercaseString isEqualToString:@"https"] || !target.host ||
-        target.user || target.password) return false;
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:target];
-    request.HTTPShouldHandleCookies = NO;
-    if (etag) [request setValue:String(etag) forHTTPHeaderField:@"If-None-Match"];
-    if (modified) [request setValue:String(modified) forHTTPHeaderField:@"If-Modified-Since"];
-    if (cookie) [request setValue:String(cookie) forHTTPHeaderField:@"Cookie"];
-    if (body) {
-        request.HTTPMethod = @"POST";
-        request.HTTPBody = [NSData dataWithBytes:body length:body_length];
-        [request setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
-    }
-    NSURLSessionDataTask *task = [transport.session dataTaskWithRequest:request];
-    if (!task) return false;
-    Download *download = [[Download alloc] init];
-    download.identifier = id;
-    download.task = task;
-    download.limit = limit;
-    download.bytes = [NSMutableData data];
-    transport.active[@(task.taskIdentifier)] = download;
-    [task resume];
-    return true;
-}
-
-static xpc_connection_t scriptConnection;
-static uint64_t scriptGeneration;
-static uint64_t pendingScript;
-static dispatch_source_t scriptTimer;
-static uint64_t scriptTimerRevision;
-
-static void clearScriptTimer(void) {
-    ++scriptTimerRevision;
-    if (scriptTimer) dispatch_source_cancel(scriptTimer);
-    scriptTimer = nil;
-}
-
-bool platform_script_schedule(uint64_t generation, uint64_t token, uint32_t delay_ms) {
-    if (!scriptConnection || generation != scriptGeneration) return false;
-    clearScriptTimer();
-    if (!token) return true;
-
-    scriptTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    if (!scriptTimer) return false;
-    const uint64_t revision = scriptTimerRevision;
-    dispatch_source_set_event_handler(scriptTimer, ^{
-        if (scriptTimerRevision != revision || scriptGeneration != generation) return;
-        clearScriptTimer();
-        browser_script_timer(generation, token);
-    });
-    dispatch_source_set_timer(scriptTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay_ms * NSEC_PER_MSEC),
-                              DISPATCH_TIME_FOREVER, 0);
-    dispatch_activate(scriptTimer);
-    return true;
-}
-
-void platform_script_cancel(void) {
-    clearScriptTimer();
-    pendingScript = 0;
-    scriptGeneration = 0;
-    if (scriptConnection) xpc_connection_cancel(scriptConnection);
-    scriptConnection = nil;
-}
-
-bool platform_script_send(uint64_t generation, uint64_t request, uint32_t command, uint32_t node, const uint8_t *payload, size_t length) {
-    if (length > stardust_script_request_limit(command) || (length && !payload)) return false;
-    if (generation != scriptGeneration) platform_script_cancel();
-    if (pendingScript != 0) return false;
-    if (!scriptConnection) {
-        scriptConnection = xpc_connection_create(STARDUST_SCRIPT_SERVICE, dispatch_get_main_queue());
-        if (!scriptConnection) return false;
-        xpc_connection_set_event_handler(scriptConnection, ^(xpc_object_t event) { (void)event; });
-        xpc_connection_resume(scriptConnection);
-        scriptGeneration = generation;
-    }
-
-    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_uint64(message, "command", command);
-    xpc_dictionary_set_uint64(message, "node", node);
-    if (length) xpc_dictionary_set_data(message, "payload", payload, length);
-    pendingScript = request;
-    xpc_connection_t connection = scriptConnection;
-
-    xpc_connection_send_message_with_reply(connection, message, dispatch_get_main_queue(), ^(xpc_object_t reply) {
-        if (scriptConnection != connection || generation != scriptGeneration || request != pendingScript) return;
-        pendingScript = 0;
-        if (xpc_get_type(reply) != XPC_TYPE_DICTIONARY) {
-            const char *description = xpc_get_type(reply) == XPC_TYPE_ERROR
-                ? xpc_dictionary_get_string(reply, XPC_ERROR_KEY_DESCRIPTION) : NULL;
-            platform_script_cancel();
-            browser_script_reply(generation, request, NULL, 0,
-                description ?: "The sandboxed JavaScript worker stopped.");
-            return;
-        }
-        size_t size = 0;
-        const void *bytes = xpc_dictionary_get_data(reply, "snapshot", &size);
-        const char *problem = xpc_dictionary_get_string(reply, "problem");
-        browser_script_reply(generation, request, bytes, size, problem);
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ((command == 1 || command == 5) ? STARDUST_SCRIPT_STARTUP_MS : STARDUST_SCRIPT_TIMEOUT_MS) * NSEC_PER_MSEC),
-                   dispatch_get_main_queue(), ^{
-        if (scriptConnection != connection || generation != scriptGeneration || request != pendingScript) return;
-        platform_script_cancel();
-        browser_script_reply(generation, request, NULL, 0, "The sandboxed JavaScript worker timed out.");
-    });
-    return true;
-}
-
-void platform_script_pump(void) {
-    @autoreleasepool {
-        NSTimer *timer = [NSTimer timerWithTimeInterval:0.02 repeats:NO block:^(NSTimer *unused) { (void)unused; }];
-        [NSRunLoop.currentRunLoop addTimer:timer forMode:NSDefaultRunLoopMode];
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-        [timer invalidate];
-    }
 }
 
 int platform_run(void) {
@@ -1327,8 +646,7 @@ int platform_run(void) {
                 browser_report();
                 if (!painted || browser_probe_image_count() < 0) { failed = 1; break; }
             }
-            [transport.session invalidateAndCancel];
-            transport = nil;
+            closeTransport();
             browser_shutdown();
             return failed;
         }
@@ -1348,8 +666,7 @@ int platform_run(void) {
                 printf("Rendered image count: %d\n", count);
                 result = count > 0 ? 1 : 2;
             }
-            [transport.session invalidateAndCancel];
-            transport = nil;
+            closeTransport();
             browser_shutdown();
             return result == 1 ? 0 : 1;
         }
@@ -1359,16 +676,6 @@ int platform_run(void) {
                 return 1;
             }
         }
-        if (arguments.count == 3 && [arguments[1] isEqualToString:@"--capture-images"]) {
-            NSURL *directory = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
-            if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:NO
-                    attributes:@{NSFilePosixPermissions: @0700} error:nil]) return 1;
-            captureDirectory = directory;
-        }
-        if (arguments.count == 3 && (captureDirectory || [arguments[1] isEqualToString:@"--inspect-images"])) {
-            inspectImages = true;
-            initialAddress = [@"images " stringByAppendingString:arguments[2]];
-        }
         if (arguments.count == 3 && [arguments[1] isEqualToString:@"--address"])
             initialAddress = arguments[2];
         openCache();
@@ -1377,9 +684,7 @@ int platform_run(void) {
         app = [[StardustApp alloc] init];
         application.delegate = app;
         [application run];
-        if (captureDirectory) [NSFileManager.defaultManager removeItemAtURL:captureDirectory error:nil];
-        [transport.session invalidateAndCancel];
-        transport = nil;
+        closeTransport();
         browser_shutdown();
     }
     return 0;

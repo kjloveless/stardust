@@ -91,13 +91,24 @@ pub fn fragment(url: []const u8) ?[]const u8 {
     return if (std.mem.indexOfScalar(u8, url, '#')) |index| url[index + 1 ..] else null;
 }
 
-pub fn mimeIs(header: []const u8, expected: []const u8) bool {
+fn mimeType(header: []const u8) []const u8 {
     const mime = header[0..(std.mem.indexOfScalar(u8, header, ';') orelse header.len)];
-    return std.ascii.eqlIgnoreCase(std.mem.trim(u8, mime, " \t"), expected);
+    return std.mem.trim(u8, mime, " \t");
+}
+
+pub fn mimeIs(header: []const u8, expected: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(mimeType(header), expected);
+}
+
+pub fn isTextDocument(header: []const u8) bool {
+    const mime = mimeType(header);
+    return std.ascii.eqlIgnoreCase(mime, "text/plain") or std.ascii.eqlIgnoreCase(mime, "application/json") or
+        std.ascii.eqlIgnoreCase(mime, "text/json") or
+        (std.ascii.startsWithIgnoreCase(mime, "application/") and std.ascii.endsWithIgnoreCase(mime, "+json"));
 }
 
 pub const History = struct {
-    pub const Entry = struct { url: []const u8, image_search: bool = false };
+    pub const Entry = struct { url: []const u8 };
     entries: std.ArrayList(Entry) = .empty,
     cursor: usize = 0,
     pub const Action = union(enum) { visit, replace, reload, traverse: usize };

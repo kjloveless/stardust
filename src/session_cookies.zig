@@ -525,7 +525,7 @@ test "session cookie deletion only removes a matching name and path" {
     try std.testing.expectEqual(null, try jar.header(allocator, url));
 }
 
-test "Configured HTTPS origin response dates and combined fields preserve HTTP-only search cookies" {
+test "Configured HTTPS origin response dates and combined fields preserve HTTP-only cookies" {
     const a = std.testing.allocator;
     var jar: Jar = .{ .scope = .{ .host = "www.archive.example", .parent = "archive.example" } };
     defer jar.deinit(a);

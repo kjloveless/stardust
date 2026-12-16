@@ -1,5 +1,11 @@
 # Working on Stardust
 
+## Where to start
+
+- [browser.zig](../src/browser.zig) handles navigation, requests, and callbacks from the native window.
+- [page.zig](../src/page.zig) owns a loaded document. Follow it through [HTML](../src/document.zig), [CSS](../src/css.zig), [layout](../src/layout.zig), and [painting](../src/paint.zig).
+- [macos.m](../src/macos.m) and [windows.zig](../src/windows.zig) handle native controls and input. Each platform has separate graphics, network, and script host files.
+
 ## Tests
 
 ```sh
@@ -15,11 +21,11 @@ On Windows, run this in PowerShell to check that the actual browser window opens
 ./tools/test-windows-startup.ps1
 ```
 
-For a rendering bug, reduce the page to a small HTML example. Add a regression test in [layout.zig](../src/layout.zig) or a [fixture](../src/fixtures/) if it needs navigation or network responses.
+For a rendering bug, reduce the page to a small HTML example. Add a regression test in [layout_tests.zig](../src/layout_tests.zig) or a [fixture](../src/fixtures/) if it needs navigation or network responses.
 
 ## JavaScriptCore
 
-Stardust runs JavaScriptCore in a separate sandboxed process. It handles the built-in demo, an opt-in local test site, and a limited startup step for explicit Google Images searches. Ordinary pages have scripting disabled.
+Stardust runs JavaScriptCore in a separate sandboxed process for the built-in demo and an opt-in loopback HTTPS origin. Public pages load with scripting disabled.
 
 On macOS, run `zig build smoke-jsc` from a logged-in desktop session so the app can launch its XPC service.
 
@@ -66,14 +72,11 @@ The benchmark loads the URL twice with disk caching disabled. Compare the first 
 
 To clear the disk cache, quit Stardust and remove `~/Library/Caches/Stardust/http-v1` on macOS or `%LOCALAPPDATA%\Stardust\http-v1` on Windows.
 
-### Image searches
+### Image diagnostics
 
-Type `images cats` in the address bar. If Google requests verification, **Verify with Google** opens a temporary WebKit view on macOS. Stardust resumes rendering when the search returns. Windows only supports standard verification forms.
+Use an HTTPS URL to count rendered images. Offline replay uses the URL as the document base and skips network requests.
 
 ```sh
-"$app" --probe-images 'images cats'
-"$app" --inspect-images cats
-"$app" --replay-images 'images cats' saved.html.txt
+"$app" --probe-images https://example.com/
+"$app" --replay-images https://archive.example/gallery src/fixtures/image-results.html
 ```
-
-The probe counts rendered images. In inspection mode, use **Navigate → Save Image Results HTML** to capture a response for offline replay. Keep captures out of Git. They can contain private queries and links.

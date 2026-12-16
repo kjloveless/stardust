@@ -24,36 +24,12 @@ pub const Policy = struct {
     styles: bool,
     connect: bool,
     inline_sources: ScriptSources = .{},
-    search_startup: bool = false,
-    marked_inline: bool = false,
 
     pub fn allowsInline(self: *const Policy, nonce: []const u8) bool {
-        if (self.marked_inline) return nonce.len <= 128 and base64Value(nonce);
         for (self.inline_sources.nonces[0..self.inline_sources.count]) |*allowed| {
             if (std.mem.eql(u8, allowed.bytes[0..allowed.len], nonce)) return true;
         }
         return false;
-    }
-
-    /// The public startup worker permits string evaluation. Only run when
-    /// the response explicitly allows it in script-src as well.
-    pub fn searchStartup(header: []const u8) ?Policy {
-        // Without an enforced policy the explicit search command still
-        // restricts its startup to marked, parser-inserted classic scripts.
-        if (header.len == 0) return .{
-            .scripts = true,
-            .images = false,
-            .styles = false,
-            .connect = false,
-            .marked_inline = true,
-            .search_startup = true,
-        };
-        var policy = parse(header) catch return null;
-        if (!policy.search_startup) return null;
-        policy.connect = false;
-        policy.images = false;
-        policy.styles = false;
-        return policy;
     }
 
     pub fn parse(header: []const u8) !Policy {
@@ -116,7 +92,6 @@ pub const Policy = struct {
             .styles = styles orelse fallback orelse true,
             .connect = connect orelse fallback orelse true,
             .inline_sources = sources,
-            .search_startup = script_elements == null and sources.strict and sources.eval and sources.count > 0,
         };
     }
 };
@@ -127,7 +102,6 @@ const ScriptSources = struct {
 
     external: bool = false,
     strict: bool = false,
-    eval: bool = false,
     count: usize = 0,
     nonces: [8]Nonce = undefined,
 
@@ -148,11 +122,7 @@ const ScriptSources = struct {
                 sources.strict = true;
                 continue;
             }
-            if (std.ascii.eqlIgnoreCase(word, "'report-sample'")) continue;
-            if (std.ascii.eqlIgnoreCase(word, "'unsafe-eval'")) {
-                sources.eval = true;
-                continue;
-            }
+            if (std.ascii.eqlIgnoreCase(word, "'report-sample'") or std.ascii.eqlIgnoreCase(word, "'unsafe-eval'")) continue;
             if (std.ascii.eqlIgnoreCase(word, "'unsafe-inline'") or std.ascii.eqlIgnoreCase(word, "https:") or
                 std.ascii.eqlIgnoreCase(word, "http:"))
             {
@@ -255,19 +225,4 @@ test "strict dynamic startup policy accepts only explicitly nonced inline script
     try std.testing.expect(policy.allowsInline("startup"));
     try std.testing.expect(!policy.allowsInline(""));
     try std.testing.expectError(error.UnsupportedCsp, Policy.parse("script-src 'unsafe-inline' https:"));
-}
-
-test "public search startup distinguishes absent policy from restrictions" {
-    const absent = Policy.searchStartup("").?;
-    try std.testing.expect(absent.allowsInline("cat") and !absent.allowsInline("") and !absent.external_scripts);
-    for ([_][]const u8{
-        "script-src 'self'",
-        "script-src 'nonce-cat' 'strict-dynamic'",
-        "script-src 'nonce-cat' 'unsafe-eval'",
-        "script-src 'none'; script-src-elem 'nonce-cat' 'strict-dynamic' 'unsafe-eval'",
-        "script-src 'nonce-cat' 'strict-dynamic' 'unsafe-eval'; sandbox",
-    }) |header| try std.testing.expect(Policy.searchStartup(header) == null);
-    const policy = Policy.searchStartup("script-src 'nonce-cat' 'strict-dynamic' 'unsafe-eval'").?;
-    try std.testing.expect(policy.allowsInline("cat"));
-    try std.testing.expect(!policy.external_scripts and !policy.images and !policy.styles and !policy.connect);
 }

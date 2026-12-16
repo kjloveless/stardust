@@ -1,5 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const nav = @import("navigation.zig");
 
 const Encoding = enum { utf8, western, utf16le, utf16be };
 const spaces = " \t\r\n\x0c";
@@ -59,7 +60,6 @@ fn append(out: *std.ArrayList(u8), allocator: Allocator, cp: u21) !void {
     try out.appendSlice(allocator, buffer[0..n]);
 }
 
-// Decode the response once, before either gallery detection or DOM parsing.
 // Keep the parser's UTF-8 invariant, even when an individual sequence is bad.
 pub fn decode(allocator: Allocator, content_type: []const u8, bytes: []const u8) ![]u8 {
     var source = bytes;
@@ -69,7 +69,7 @@ pub fn decode(allocator: Allocator, content_type: []const u8, bytes: []const u8)
     } else if (std.mem.startsWith(u8, bytes, "\xff\xfe") or std.mem.startsWith(u8, bytes, "\xfe\xff")) bom: {
         source = bytes[2..];
         break :bom if (bytes[0] == 0xff) .utf16le else .utf16be;
-    } else charset(content_type) orelse metaCharset(bytes) orelse
+    } else charset(content_type) orelse (if (nav.mimeIs(content_type, "text/html")) metaCharset(bytes) else null) orelse
         if (std.unicode.utf8ValidateSlice(bytes)) Encoding.utf8 else Encoding.western;
     if (encoding == .utf8 and std.unicode.utf8ValidateSlice(source)) return allocator.dupe(u8, source);
 
@@ -118,6 +118,7 @@ test "HTML decoding honors BOM, response charset, meta and unlabelled Western HT
         .{ "text/html", "<META charset='windows-1252'>\x80", "<META charset='windows-1252'>€" },
         .{ "text/html", "cats \x96 dogs", "cats – dogs" },
         .{ "text/html", "猫", "猫" },
+        .{ "text/plain", "<meta charset=latin1>猫", "<meta charset=latin1>猫" },
         .{ "text/html; charset=utf-8", "🐈\xff<img>", "🐈�<img>" },
         .{ "text/html; charset=latin1", "\xef\xbb\xbf猫", "猫" },
         .{ "text/html", "\xff\xfe\x3d\xd8\x08\xdc", "🐈" },

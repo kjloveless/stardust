@@ -10,7 +10,7 @@ An experimental web browser written in Zig for macOS and Windows.
 
 Stardust parses HTML, applies CSS, and lays out each page itself. The window and controls use AppKit on macOS and Win32 on Windows.
 
-Try `news.ycombinator.com` in the address bar. Articles, links, and simple forms generally work. Stardust leaves JavaScript off for most sites, so some web apps load a blank page.
+Try `news.ycombinator.com` in the address bar. Articles, links, and simple forms generally work. Public pages load without JavaScript, so some web apps and verification widgets won’t work.
 
 ## Download
 

@@ -26,7 +26,6 @@ const Demo = struct {
         demo.doc = try html.Document.parse(storage, source, true);
         demo.remote = page_url != null;
         demo.runtime = try jsc.Runtime.create(allocator, &demo.doc, page_url);
-        demo.runtime.cookies.scope = @import("site_permissions.zig").search_cookies;
         if (!demo.remote) {
             for (demo.doc.scripts.items) |id| {
                 const script = demo.doc.get(id);
