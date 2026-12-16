@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--port", type=int, default=8443)
     args = parser.parse_args()
 
-    directory = Path(__file__).resolve().parents[1] / "src" / "fixtures" / "script-page"
+    directory = Path(__file__).resolve().parents[1] / "src" / "smoke" / "fixtures" / "script-page"
     handler = partial(FixtureHandler, directory=str(directory))
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(args.cert, args.key)

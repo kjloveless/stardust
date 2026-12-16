@@ -1,19 +1,20 @@
 const std = @import("std");
 const Build = std.Build;
 const Compile = Build.Step.Compile;
+const sources_dir = "src/platform/macos/";
 
 pub fn install(b: *Build, app: *Compile, worker: *Compile) Build.LazyPath {
     const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), " \r\n\t");
-    objc(b, app.root_module, sdk, &.{ "macos", "macos_graphics", "macos_transport", "script_host_macos" }, &.{
+    objc(b, app.root_module, sdk, &.{ "app", "graphics", "transport", "script_host" }, &.{
         "AppKit", "CoreGraphics", "CoreText", "Foundation", "ImageIO",
     });
-    objc(b, worker.root_module, sdk, &.{"script_worker_macos"}, &.{ "Security", "CoreFoundation" });
+    objc(b, worker.root_module, sdk, &.{"script_worker"}, &.{ "Security", "CoreFoundation" });
 
     // Sign the nested XPC service before sealing the app.
     const path = "Stardust.app";
     const xpc = path ++ "/Contents/XPCServices/StardustScript.xpc";
-    const service = signBundle(b, worker, xpc, "src/ScriptService.plist", "src/ScriptSandbox.plist");
-    const bundle = signBundle(b, app, path, "src/Info.plist", null);
+    const service = signBundle(b, worker, xpc, sources_dir ++ "ScriptService.plist", sources_dir ++ "ScriptSandbox.plist");
+    const bundle = signBundle(b, app, path, sources_dir ++ "Info.plist", null);
     bundle.dependOn(service);
     b.getInstallStep().dependOn(bundle);
     return b.graph.path(.install_prefix, path ++ "/Contents/MacOS/Stardust");
@@ -24,7 +25,7 @@ fn objc(b: *Build, module: *Build.Module, sdk: []const u8, comptime sources: []c
         const clang = b.addSystemCommand(&.{ "xcrun", "--sdk", "macosx", "clang" });
         clang.addArgs(&.{ "-arch", "arm64", "-mmacosx-version-min=14.0" });
         clang.addArgs(&.{ "-fobjc-arc", "-fblocks", "-Wall", "-Wextra", "-c" });
-        clang.addFileArg(b.path("src/" ++ source ++ ".m"));
+        clang.addFileArg(b.path(sources_dir ++ source ++ ".m"));
         clang.addArgs(&.{ "-MMD", "-MF" });
         _ = clang.addDepFileOutputArg(source ++ ".d");
         clang.addArg("-o");

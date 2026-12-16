@@ -1,19 +1,21 @@
+//! Call pump after navigation or a resource or worker reply. It starts
+//! eligible requests and releases the first paint once styles are ready.
 const std = @import("std");
 const builtin = @import("builtin");
-const html = @import("../document.zig");
-const nav = @import("../navigation.zig");
-const BackgroundImage = @import("../css.zig").BackgroundImage;
-const page_scripts = @import("../page_scripts.zig");
-const subresource = @import("../resource.zig");
+const html = @import("../html/document.zig");
+const nav = @import("../net/navigation.zig");
+const BackgroundImage = @import("../css/style.zig").BackgroundImage;
+const page_scripts = @import("../script/policy.zig");
+const subresource = @import("resource.zig");
 const Resource = subresource.Resource;
-const image_source = @import("../thumbnail.zig");
-const http = @import("../resource_cache.zig");
+const image_source = @import("../images/source.zig");
+const http = @import("cache.zig");
 const allocator = std.heap.c_allocator;
-const Page = @import("../page.zig").Page;
-const ticks = @import("../metrics.zig").ticks;
+const Page = @import("page.zig").Page;
+const ticks = @import("metrics.zig").ticks;
 const NodeId = html.NodeId;
-const Response = @import("../browser.zig").Response;
-const Browser = @import("../browser.zig").Browser;
+const Response = @import("browser.zig").Response;
+const Browser = @import("browser.zig").Browser;
 const scripts = @import("scripts.zig");
 
 extern fn platform_schedule_frame(u64) bool;
@@ -89,41 +91,20 @@ fn startUrl(self: *Browser, page: *Page, kind: subresource.Kind, node: NodeId, b
 }
 
 fn advanceScripts(self: *Browser, page: *Page) bool {
-    const policy = page.policy orelse return false;
-    if (!page.scripts or page.script_failed) return false;
-    while (page.next_script < page.doc.scripts.items.len) {
-        const id = page.doc.scripts.items[page.next_script];
-        page.next_script += 1;
-        const script = page.doc.get(id);
-        // The second pass runs classic deferred external scripts in source
-        // order while readyState is interactive. Inline defer has no effect.
-        const deferred = script.has_script_src and script.getAttribute("defer") != null;
-        if (deferred != page.script_interactive_sent) continue;
-        if (script.has_script_src) {
-            if (policy.external_scripts and script.src.len != 0 and startResource(self, page, .script, id)) return true;
-        } else if (policy.allowsInline(script.script_nonce) and script.text.len != 0 and
-            std.mem.indexOfScalar(u8, script.text, 0) == null)
-        {
-            scripts.dispatch(self, .evaluate_inline, id);
-            return true;
+    while (page.script.next(&page.doc)) |action| {
+        switch (action) {
+            .external => |id| if (!startResource(self, page, .script, id)) continue,
+            .inline_script => |id| scripts.dispatch(self, .evaluate_inline, id),
+            .interactive => scripts.dispatch(self, .document_interactive, 0),
+            .document_ready => scripts.dispatch(self, .document_ready, 0),
         }
-    }
-    if (!page.script_interactive_sent) {
-        page.script_interactive_sent = true;
-        page.next_script = 0;
-        scripts.dispatch(self, .document_interactive, 0);
-        return true;
-    }
-    if (!page.script_ready_sent) {
-        page.script_ready_sent = true;
-        scripts.dispatch(self, .document_ready, 0);
         return true;
     }
     return false;
 }
 
 fn loadImages(self: *Browser, page: *Page, capacity: usize) void {
-    if (page.policy) |policy| if (!policy.images) return;
+    if (page.script.policy) |policy| if (!policy.images) return;
     while (self.active < capacity and page.resource_count < nav.max_resources and page.next_image < page.doc.images.items.len) {
         const id = page.doc.images.items[page.next_image];
         page.next_image += 1;
@@ -134,7 +115,7 @@ fn loadImages(self: *Browser, page: *Page, capacity: usize) void {
         const src = std.mem.trim(u8, img.src, " \t\r\n");
         if (src.len == 0) continue;
         if (std.ascii.startsWithIgnoreCase(src, "data:")) {
-            if (page.policy != null) continue;
+            if (page.script.policy != null) continue;
             page.resource_count += 1;
             const bytes = image_source.inlineImage(allocator, src) catch continue;
             defer allocator.free(bytes);
@@ -146,7 +127,7 @@ fn loadImages(self: *Browser, page: *Page, capacity: usize) void {
 }
 
 fn loadStyles(self: *Browser, page: *Page, capacity: usize) void {
-    if (page.policy) |policy| if (!policy.styles) return;
+    if (page.script.policy) |policy| if (!policy.styles) return;
     while (self.active < capacity and page.next_style < page.doc.styles.items.len) {
         const id = page.doc.styles.items[page.next_style];
         page.next_style += 1;
@@ -186,14 +167,13 @@ fn scheduleLayout(self: *Browser, page: *Page, parallel: bool) void {
 
 pub fn pump(self: *Browser) void {
     const page = self.page orelse return;
-    if (self.pending != null or page.script_job != null) return;
+    if (self.pending != null or page.script.job != null) return;
     // Script execution and credential-bearing requests retain their
     // sequential ordering. Only anonymous static pages pipeline loads.
     const parallel = page.static() and !self.isScriptOrigin(page.url);
     if (!parallel and self.active != 0) return;
     const capacity: usize = if (parallel) self.resources.len else 1;
     if (advanceScripts(self, page)) return;
-    page.scripts_ready = true;
     loadStyles(self, page, capacity);
     if (!parallel and self.active != 0) return;
     loadImages(self, page, capacity);
@@ -209,11 +189,7 @@ pub fn pump(self: *Browser) void {
     }
 
     scheduleLayout(self, page, parallel);
-    if (self.active != 0) return;
-    if (page.policy != null and page.scripts and !page.script_failed and !page.script_load_sent) {
-        page.script_load_sent = true;
-        scripts.dispatch(self, .window_load, 0);
-    }
+    if (self.active == 0 and page.script.finishResources()) scripts.dispatch(self, .window_load, 0);
 }
 
 fn redirect(self: *Browser, page: *Page, resource: *Resource, location: []const u8) bool {

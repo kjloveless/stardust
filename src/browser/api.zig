@@ -1,17 +1,17 @@
+//! Native callbacks enter here on the UI thread. The browser outlives each page.
 const std = @import("std");
-const html_encoding = @import("../html_encoding.zig");
-const nav = @import("../navigation.zig");
-const script_wire = @import("../script_wire.zig");
-const page_scripts = @import("../page_scripts.zig");
-const http = @import("../resource_cache.zig");
+const html_encoding = @import("../html/encoding.zig");
+const nav = @import("../net/navigation.zig");
+const script_wire = @import("../script/wire.zig");
+const page_scripts = @import("../script/policy.zig");
+const http = @import("cache.zig");
 const allocator = std.heap.c_allocator;
-const paint = @import("../paint.zig");
-const ticks = @import("../metrics.zig").ticks;
-const Browser = @import("../browser.zig").Browser;
+const paint = @import("../layout/paint.zig");
+const ticks = @import("metrics.zig").ticks;
+const Browser = @import("browser.zig").Browser;
 const loader = @import("loader.zig");
 const scripts = @import("scripts.zig");
 const input = @import("input.zig");
-pub const demo_url = @import("../browser.zig").demo_url;
 
 pub var browser: Browser = .{};
 
@@ -31,28 +31,24 @@ export fn browser_report() void {
 }
 
 pub export fn browser_start() void {
-    browser.navigate(demo_url, .visit);
+    browser.state("");
 }
 
 pub export fn browser_shutdown() void {
     browser.shutdown();
 }
 
-pub export fn browser_demo() void {
-    browser_start();
-}
-
 pub export fn browser_script_timer(generation: u64, token: u64) void {
     const page = browser.page orelse return;
-    if (generation != browser.page_generation or page.script_timer != token) return;
-    page.script_timer = null;
-    if (page.scripts_ready and page.script_job == null) scripts.dispatch(&browser, .timer_tick, 0);
+    if (generation != browser.page_generation or page.script.timer != token) return;
+    page.script.timer = null;
+    if (page.script.ready() and page.script.job == null) scripts.dispatch(&browser, .timer_tick, 0);
 }
 
 pub export fn browser_script_reply(generation: u64, request: u64, bytes: ?[*]const u8, length: usize, problem: ?[*:0]const u8) void {
     const page = browser.page orelse return;
-    if (generation != browser.page_generation or page.script_job != request) return;
-    page.script_job = null;
+    if (generation != browser.page_generation or page.script.job != request) return;
+    page.script.job = null;
     if (problem) |message| {
         scripts.fail(&browser, page, std.mem.span(message));
         return;
@@ -111,17 +107,10 @@ pub export fn browser_reload() void {
 pub export fn browser_resize(width: f32) void {
     if (!std.math.isFinite(width) or width < 1 or @abs(browser.width - width) < 0.5) return;
     browser.width = width;
-    if (browser.page) |page| {
-        if (page.static()) {
-            _ = page.prepareStyles(width);
-            if (page.waiting_styles) {
-                loader.pump(&browser);
-                return;
-            }
-        }
-    }
-    browser.reflow(false);
-    if (browser.page) |page| if (!page.scripts and page.policy == null) loader.pump(&browser);
+    const page = browser.page orelse return;
+    if (page.static()) _ = page.prepareStyles(width);
+    if (!page.waiting_styles) browser.reflow(false);
+    if (page.static()) loader.pump(&browser);
 }
 
 export fn browser_interactive(x: f32, y: f32) bool {
@@ -253,7 +242,7 @@ export fn browser_replay_images(address: [*:0]const u8, bytes: [*]const u8, leng
 pub export fn browser_probe_image_count() c_int {
     if (browser.pending != null or browser.firstResource() != null) return -1;
     const page = browser.page orelse return 0;
-    if (page.script_job != null or page.script_timer != null or page.script_fetches.items.len != 0) return -1;
+    if (page.script.job != null or page.script.timer != null or page.script.fetches.items.len != 0) return -1;
     var count: c_int = 0;
     for (page.layout.commands.items) |command| {
         if (command.content == .image) count += 1;
@@ -265,6 +254,6 @@ export fn browser_probe_status() c_int {
     if (browser.pending != null) return 0;
     const page = browser.page orelse return 2;
     if (page.waiting_styles) return 0;
-    if (page.scripts or page.layout.commands.items.len == 0) return 2;
+    if (page.script.active() or page.layout.commands.items.len == 0) return 2;
     return 1;
 }

@@ -3,14 +3,14 @@
 An experimental web browser written in Zig for macOS and Windows.
 
 <p align="center">
-  <img src="docs/images/stardust.png" width="640" alt="Stardust’s start page with quick links and the JavaScriptCore demo">
+  <img src="docs/images/stardust.png" width="640" alt="Hacker News open in Stardust on macOS">
   <br>
   <em>Turns out “show me pictures of cats” is a pretty good browser test.</em>
 </p>
 
 Stardust parses HTML, applies CSS, and lays out each page itself. The window and controls use AppKit on macOS and Win32 on Windows.
 
-Try `news.ycombinator.com` in the address bar. Articles, links, and simple forms generally work. Public pages load without JavaScript, so some web apps and verification widgets won’t work.
+Articles, links, and simple forms generally work. Public pages load without JavaScript, so some web apps and verification widgets won’t work.
 
 ## Download
 
@@ -27,4 +27,4 @@ zig build -Doptimize=ReleaseSafe
 
 Open `zig-out/Stardust.app` or run `zig-out/Stardust-windows-x64/Stardust.exe`.
 
-[Development notes](docs/development.md) cover tests, JavaScriptCore, and debugging.
+Working on the browser? [Follow a page load through the code](docs/development.md) and run your first test.

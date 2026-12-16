@@ -1,11 +1,12 @@
 const std = @import("std");
 const Build = std.Build;
 const Compile = Build.Step.Compile;
+const sources_dir = "src/platform/windows/";
 
 pub fn install(b: *Build, app: *Compile, worker: *Compile, runtime: ?[]const u8) Build.LazyPath {
     const root = app.root_module;
     const win32 = b.addTranslateC(.{
-        .root_source_file = b.path("src/win32_api.h"),
+        .root_source_file = b.path(sources_dir ++ "win32_api.h"),
         .target = root.resolved_target.?,
         .optimize = root.optimize.?,
     });
@@ -13,8 +14,8 @@ pub fn install(b: *Build, app: *Compile, worker: *Compile, runtime: ?[]const u8)
     app.subsystem = .windows;
 
     const flags = &.{ "-std=c11", "-Wall", "-Wextra" };
-    root.addCSourceFiles(.{ .files = &.{ "src/windows_graphics.c", "src/script_host_windows.c" }, .flags = flags });
-    worker.root_module.addCSourceFile(.{ .file = b.path("src/script_worker_windows.c"), .flags = flags });
+    root.addCSourceFiles(.{ .files = &.{ sources_dir ++ "graphics.c", sources_dir ++ "script_host.c" }, .flags = flags });
+    worker.root_module.addCSourceFile(.{ .file = b.path(sources_dir ++ "script_worker.c"), .flags = flags });
     const libs = [_][]const u8{
         "user32", "gdi32", "winhttp", "d2d1",    "dwrite",   "windowscodecs",
         "ole32",  "uuid",  "shell32", "userenv", "advapi32",

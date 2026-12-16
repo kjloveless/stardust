@@ -1,15 +1,14 @@
 const std = @import("std");
-const html = @import("../document.zig");
-const nav = @import("../navigation.zig");
-const forms = @import("../forms.zig");
+const html = @import("../html/document.zig");
+const nav = @import("../net/navigation.zig");
+const forms = @import("../html/forms.zig");
 const allocator = std.heap.c_allocator;
-const Rect = @import("../layout.zig").Rect;
-const Page = @import("../page.zig").Page;
-const paint = @import("../paint.zig");
+const Rect = @import("../layout/layout.zig").Rect;
+const Page = @import("page.zig").Page;
+const paint = @import("../layout/paint.zig");
 const NodeId = html.NodeId;
-const Browser = @import("../browser.zig").Browser;
+const Browser = @import("browser.zig").Browser;
 const scripts = @import("scripts.zig");
-const demo_url = @import("../browser.zig").demo_url;
 
 extern fn platform_form_open(u32, paint.Editor, c_int, [*:0]const u8, [*:0]const u8, bool) void;
 extern fn platform_form_position(paint.Editor) void;
@@ -133,10 +132,6 @@ fn submitForm(self: *Browser, form: NodeId, submitter: ?NodeId) void {
 
 pub fn resolveLink(self: *const Browser, page: *const Page, href: []const u8) ![]const u8 {
     const base = self.history.current() orelse page.url;
-    if (std.mem.eql(u8, base, demo_url)) {
-        _ = try nav.checked(href);
-        return allocator.dupe(u8, href);
-    }
     return nav.resolve(allocator, page.doc.base_url orelse base, href);
 }
 
@@ -148,7 +143,7 @@ pub fn targetAt(self: *const Browser, x: f32, y: f32) ?NodeId {
         if (!forms.disabled(&page.doc, field) and page.layout.fieldRect(field) != null) return id;
     }
     if (page.doc.get(id).tag == .a and page.doc.get(id).getAttribute("href") != null) return id;
-    if (page.handlesClick(id)) return id;
+    if (page.script.handlesClick(id)) return id;
     return null;
 }
 
@@ -158,11 +153,11 @@ pub fn click(self: *Browser, x: f32, y: f32) void {
         return;
     };
     const page = self.page.?;
-    if (page.handlesClick(id)) {
-        if (page.script_job == null) {
+    if (page.script.handlesClick(id)) {
+        if (page.script.job == null) {
             scripts.dispatch(self, .click, id);
-        } else if (page.script_clicks.items.len < 32) {
-            page.script_clicks.append(allocator, id) catch {};
+        } else if (page.script.clicks.items.len < 32) {
+            page.script.clicks.append(allocator, id) catch {};
         }
     }
     const node = page.doc.get(id);

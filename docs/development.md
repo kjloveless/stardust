@@ -1,33 +1,53 @@
 # Working on Stardust
 
-## Where to start
+## Run one test
 
-- [browser/api.zig](../src/browser/api.zig) receives native callbacks. [browser.zig](../src/browser.zig) owns navigation, matches replies to active requests, and installs the next page.
-- [loader.zig](../src/browser/loader.zig) schedules resources and handles cache validation. [scripts.zig](../src/browser/scripts.zig) coordinates the script worker, timers, and fetches. [input.zig](../src/browser/input.zig) handles links, focus, and forms.
-- [page.zig](../src/page.zig) owns a loaded document. Follow it through [HTML](../src/document.zig), [CSS](../src/css.zig), [layout](../src/layout.zig), and [painting](../src/paint.zig).
-- [css_sheet.zig](../src/css_sheet.zig) parses and indexes stylesheet rules. [layout_sizing.zig](../src/layout_sizing.zig) measures content before placement. [layout_text.zig](../src/layout_text.zig) handles fonts and text fitting.
-- [macos.m](../src/macos.m) and [windows.zig](../src/windows.zig) handle native controls and input. Each platform has separate graphics, network, and script host files.
-
-## Tests
+From the repo root, use the [Zig version in the README](../README.md#build-from-source).
 
 ```sh
+zig test src/tests.zig --test-filter "grid auto placement"
+```
+
+Open [the layout tests](../src/layout/layout_tests.zig) and find that phrase. The test lays out a short HTML string and checks where the children land. Change a span and run it again. This works without a window, network, or JavaScriptCore.
+
+## Follow a page load
+
+1. [main.zig](../src/main.zig) starts the native event loop. Pressing Enter in the address bar calls [`browser_address`](../src/browser/api.zig).
+2. [Browser.beginNavigation](../src/browser/browser.zig) starts the request. `receive` matches the reply to its request ID, then `acceptDocument` checks the response and decodes the body.
+3. `commit` builds a [Page](../src/browser/page.zig). The [HTML parser](../src/html/parser.zig) turns tokens into a [Document](../src/html/document.zig). The [loader](../src/browser/loader.zig) schedules stylesheets and images.
+4. `Page.reflow` calls [Layout.make](../src/layout/layout.zig) to place text, boxes, and hit targets. [Paint](../src/layout/paint.zig) draws the visible part of the page through the native graphics backend.
+
+`Browser` keeps history, cookies, and cache across navigations. A `Page` owns its document until the next page replaces it. Each successful reflow replaces the layout arena, so keep node IDs instead of pointers into the old layout. Native response bytes are borrowed only for the callback.
+
+## Where to make a change
+
+| Working on | Start here |
+| --- | --- |
+| Clicks, focus, form submission | [browser/input.zig](../src/browser/input.zig) handles input. [html/forms.zig](../src/html/forms.zig) builds form data. |
+| HTML | [html/tokens.zig](../src/html/tokens.zig) reads markup. [html/parser.zig](../src/html/parser.zig) builds the tree. |
+| CSS | [css/style.zig](../src/css/style.zig) defines values. [declarations.zig](../src/css/declarations.zig) parses properties. [sheet.zig](../src/css/sheet.zig) matches rules. [cascade.zig](../src/css/cascade.zig) picks winners. |
+| Box sizes or line breaks | [layout/sizing.zig](../src/layout/sizing.zig) measures content. [layout/text.zig](../src/layout/text.zig) fits text. |
+| Missing images | [images/source.zig](../src/images/source.zig) picks a source. [browser/resource.zig](../src/browser/resource.zig) checks permissions and handles the response. |
+| URLs, cookies, caching | [net/navigation.zig](../src/net/navigation.zig), [net/cookies.zig](../src/net/cookies.zig), [browser/cache.zig](../src/browser/cache.zig) |
+| Window, drawing, HTTPS | [macOS](../src/platform/macos/) and [Windows](../src/platform/windows/) each have an app, graphics, and transport implementation. [platform.h](../src/platform/platform.h) defines the shared interface. |
+| Scripts | [script/session.zig](../src/script/session.zig) orders events. [browser/scripts.zig](../src/browser/scripts.zig) talks to the [worker](../src/script/worker.zig) through [script/wire.zig](../src/script/wire.zig). |
+
+## Check a change
+
+```sh
+zig fmt --check build.zig build src
 zig build test
+zig build check
 zig build smoke-browser
 ```
 
-The first command runs the Zig engine tests. The second loads local fixtures with simulated HTTP responses. It checks layout, navigation, and forms without opening a window.
+Keep focused tests beside the code or in the [document](../src/html/document_tests.zig) and [layout](../src/layout/layout_tests.zig) suites. Register new test roots in [tests.zig](../src/tests.zig). `check` compiles the app and worker. `smoke-browser` exercises navigation, forms, and rendering with [local fixtures](../src/smoke/fixtures/) and simulated responses.
 
-On Windows, run this in PowerShell to check that the actual browser window opens, responds, and closes cleanly.
-
-```powershell
-./tools/test-windows-startup.ps1
-```
-
-For a rendering bug, reduce the page to a small HTML example. Add a regression test in [layout_tests.zig](../src/layout_tests.zig) or a [fixture](../src/fixtures/) if it needs navigation or network responses.
+On Windows, run `./tools/test-windows-startup.ps1` in PowerShell to check that the window opens, responds, and closes cleanly.
 
 ## JavaScriptCore
 
-Stardust runs JavaScriptCore in a separate sandboxed process for the built-in demo and an opt-in loopback HTTPS origin. Public pages load with scripting disabled.
+Public pages load with scripting disabled. Only an explicitly configured loopback HTTPS origin can start the sandboxed [JavaScriptCore worker](../src/script/worker.zig). The smoke tests simulate responses from that origin.
 
 On macOS, run `zig build smoke-jsc` from a logged-in desktop session so the app can launch its XPC service.
 
@@ -80,5 +100,5 @@ Use an HTTPS URL to count rendered images. Offline replay uses the URL as the do
 
 ```sh
 "$app" --probe-images https://example.com/
-"$app" --replay-images https://archive.example/gallery src/fixtures/image-results.html
+"$app" --replay-images https://archive.example/gallery src/smoke/fixtures/image-results.html
 ```
