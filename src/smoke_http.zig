@@ -1,4 +1,4 @@
-const app = @import("browser.zig");
+const app = @import("browser/api.zig");
 
 pub const png = @embedFile("fixtures/script-page/preview.png");
 

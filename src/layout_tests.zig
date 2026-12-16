@@ -840,3 +840,66 @@ test "inset clipping includes the background and hit region and restores the par
     const next = TestPage.findText(&page, "Outside").?;
     try std.testing.expectEqual(next.rect, next.visibleRect());
 }
+
+test "fitted labels stop at UTF-8 boundaries for both width and run size" {
+    const fit = rendering.fittingText;
+    try std.testing.expectEqualStrings("a猫", fit(TestPage.measure, "a猫🐈", .{}, 32));
+    try std.testing.expectEqualStrings("", fit(TestPage.measure, "🐈", .{}, 8));
+    const prefix: [255]u8 = @splat('a');
+    try std.testing.expectEqualStrings(&prefix, fit(TestPage.measure, &(prefix ++ "猫".*), .{}, 3000));
+}
+
+test "a constrained image keeps its reserved space when decoded" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try html.Document.parse(a,
+        \\<body style="margin:0"><img src=/photo style="display:block;margin:auto;width:400px;height:200px;max-width:100px">After</body>
+    , false);
+    const node = &doc.nodes.items[doc.images.items[0]];
+    node.image_pending = true;
+    const pending = try Layout.make(a, &doc, 300, TestPage.measure);
+    var handle: u8 = 0;
+    node.image_pending = false;
+    node.image = .{ .handle = &handle, .width = 400, .height = 200 };
+    const ready = try Layout.make(a, &doc, 300, TestPage.measure);
+    try std.testing.expectEqual(Rect{ .x = 100, .y = 0, .width = 100, .height = 50 }, ready.commands.items[0].rect);
+    try std.testing.expectEqual(TestPage.findText(&pending, "After").?.rect, TestPage.findText(&ready, "After").?.rect);
+}
+
+test "a fitting word reuses its measured width when drawn" {
+    const Counter = struct {
+        var calls: usize = 0;
+        fn measure(text: []const u8, font: Font) f32 {
+            if (std.mem.eql(u8, text, "second")) calls += 1;
+            return TestPage.measure(text, font);
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try html.Document.parse(a, "<p>first second</p>", false);
+    Counter.calls = 0;
+    const layout = try Layout.make(a, &doc, 240, Counter.measure);
+    try std.testing.expectEqual(1, Counter.calls);
+    try std.testing.expectEqual(48, TestPage.findText(&layout, "second").?.rect.width);
+}
+
+test "grid auto placement wraps a span and skips hidden children" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try html.Document.parse(a,
+        \\<body style="margin:0"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+        \\<div style="grid-column:span 2">A</div>
+        \\<div style="grid-column:span 2">B</div>
+        \\<div hidden>Hidden</div><div>C</div><div>D</div></div></body>
+    , false);
+    const page = try Layout.make(a, &doc, 320, TestPage.measure);
+    const b = TestPage.findText(&page, "B").?.rect;
+    const c = TestPage.findText(&page, "C").?.rect;
+    try std.testing.expectEqual(0, b.x);
+    try std.testing.expectEqual(220, c.x);
+    try std.testing.expectEqual(b.y, c.y);
+    try std.testing.expectEqual(b.y + b.height + 10, TestPage.findText(&page, "D").?.rect.y);
+}

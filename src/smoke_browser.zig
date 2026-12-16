@@ -5,7 +5,7 @@ const http = @import("resource_cache.zig");
 const allocator = std.heap.c_allocator;
 const Rect = rendering.Rect;
 const demo_url = app.demo_url;
-const app = @import("browser.zig");
+const app = @import("browser/api.zig");
 const fixture_http = @import("smoke_http.zig");
 const complete = fixture_http.complete;
 const png = fixture_http.png;
@@ -20,9 +20,10 @@ export fn browser_check_navigation() bool {
 }
 
 fn checkAllNavigation() !void {
-    app.fixture_transport = true;
-    defer app.fixture_transport = false;
+    browser.fixture_transport = true;
+    defer browser.fixture_transport = false;
     try checkNavigation();
+    try checkPendingReload();
     try checkStaticResources();
     try checkStylesheetBatch();
     try checkResourcePipeline();
@@ -35,6 +36,21 @@ fn checkAllNavigation() !void {
     try checkImageSources();
     try checkPagedImages();
     try checkCookieNavigation();
+}
+
+fn checkPendingReload() !void {
+    defer app.browser_shutdown();
+    const address = "https://example.org/books?author=ada#catalog";
+    app.browser_address(address);
+    const original = browser.pending.?.request.id;
+    app.browser_reload();
+    const retry = browser.pending orelse return error.ReloadDroppedRequest;
+    if (retry.request.id == original or !std.mem.eql(u8, retry.url, address)) return error.WrongReloadTarget;
+    fixture_http.redirect(original, 302, "/obsolete");
+    if (browser.pending.?.request.id != retry.request.id) return error.StaleRedirect;
+    complete(200, "text/html", "<p id=catalog>Books</p>");
+    if (browser.history.entries.items.len != 1 or !std.mem.eql(u8, browser.history.current().?, address))
+        return error.WrongReloadHistory;
 }
 
 fn checkResourcePipeline() !void {
@@ -116,6 +132,19 @@ fn checkCachedValidators() !void {
     fixture_http.redirect(browser.firstResource().?.request.id, 302, "/another.css");
     const redirected = browser.firstResource() orelse return error.ExpectedRedirect;
     if (redirected.stale != null or redirected.key != null) return error.ForwardedValidators;
+    fixture_http.respond(redirected.request.id, 200, "text/css", "");
+
+    app.browser_reload();
+    complete(200, "text/html", markup);
+    const check = browser.firstResource() orelse return error.MissingValidator;
+    app.browser_network_response(check.request.id, 304, null, null, null, 0, null, null, null, 0, &.{ .etag = "\"v2\"" });
+    const retry = browser.firstResource() orelse return error.MissingUnconditionalRetry;
+    if (retry.stale != null or retry.request.id == check.request.id or browser.metrics.validated != 0)
+        return error.RetriedWithWrongValidator;
+    fixture_http.respond(check.request.id, 200, "text/css", hide);
+    fixture_http.respond(retry.request.id, 200, "text/css", "#panel{display:block}");
+    const page = browser.page.?;
+    if (page.waiting_styles or !page.layout.anchors.contains(page.doc.find("panel").?)) return error.StaleStyleApplied;
 }
 
 fn checkStylesheetBatch() !void {
@@ -251,7 +280,7 @@ fn checkImageSources() !void {
         return error.ImageDocumentReplaced;
     var remote: usize = 0;
     while (browser.firstResource()) |resource| {
-        if (resource.kind != .image or browser.cookieOrigin(resource.url)) return error.UnexpectedImageRequest;
+        if (resource.kind != .image or browser.isScriptOrigin(resource.url)) return error.UnexpectedImageRequest;
         if (remote == 0) {
             if (!std.mem.eql(u8, resource.url, "https://archive.example/logo.png")) return error.MissingLogo;
         } else if (!nav.sameOrigin(page.url, resource.url)) return error.UnexpectedImageOrigin;
@@ -293,7 +322,7 @@ fn checkPagedImages() !void {
         fetched += 1;
         var buffer: [128]u8 = undefined;
         const expected = try std.fmt.bufPrint(&buffer, origin ++ "/collection/cat{d}.jpg", .{fetched});
-        if (resource.kind != .image or !std.mem.eql(u8, resource.url, expected) or browser.cookieOrigin(resource.url))
+        if (resource.kind != .image or !std.mem.eql(u8, resource.url, expected) or browser.isScriptOrigin(resource.url))
             return error.UnexpectedThumbnailRequest;
         fixture_http.respond(resource.request.id, 200, "image/png", png);
     }
@@ -426,6 +455,12 @@ fn checkFocusedEditor() !void {
         if (!std.meta.eql(page.layout.fieldRect(submit).?, button)) return error.ButtonMovedOnFocus;
     }
     if (!app.browser_form_key(4) or browser.focused_field != null) return error.EditorDidNotClose;
+    if (!app.browser_form_key(1) or browser.focused_field != query) return error.TabSkippedFirstField;
+    if (!app.browser_form_key(1) or browser.focused_field != submit) return error.TabSkippedSubmit;
+    if (app.browser_form_key(1) or browser.focused_field != null) return error.TabTrappedFocus;
+    if (!app.browser_form_key(2) or browser.focused_field != submit) return error.BacktabSkippedSubmit;
+    if (!app.browser_form_key(2) or browser.focused_field != query) return error.BacktabSkippedFirstField;
+    if (app.browser_form_key(2) or browser.focused_field != null) return error.BacktabTrappedFocus;
 }
 
 fn checkHttpErrorDocuments() !void {

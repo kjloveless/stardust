@@ -25,25 +25,32 @@ pub fn identifierLength(input: []const u8) usize {
     return input.len;
 }
 
-// Quoted attribute values can contain commas, whitespace and combinators.
+// Escaped bytes and string contents cannot introduce CSS syntax.
+pub const Quoting = struct {
+    quote: u8 = 0,
+    escaped: bool = false,
+
+    pub fn consume(self: *Quoting, c: u8) bool {
+        if (self.escaped) {
+            self.escaped = false;
+        } else if (c == '\\') {
+            self.escaped = true;
+        } else if (self.quote != 0) {
+            if (c == self.quote) self.quote = 0;
+        } else if (c == '"' or c == '\'') {
+            self.quote = c;
+        } else return false;
+        return true;
+    }
+};
+
 pub fn delimiter(text: []const u8, separators: []const u8) usize {
-    var quote: u8 = 0;
+    var quoting: Quoting = .{};
     var bracket = false;
     var depth: usize = 0;
-    var escaped = false;
     for (text, 0..) |c, i| {
-        if (escaped) {
-            escaped = false;
-            continue;
-        }
-        if (c == '\\') {
-            escaped = true;
-            continue;
-        }
-        if (quote != 0) {
-            if (c == quote) quote = 0;
-        } else if (bracket) {
-            if (c == '"' or c == '\'') quote = c;
+        if (quoting.consume(c)) continue;
+        if (bracket) {
             if (c == ']') bracket = false;
         } else if (c == '[') {
             bracket = true;

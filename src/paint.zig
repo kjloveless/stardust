@@ -122,7 +122,6 @@ fn drawField(canvas: ?*anyopaque, doc: *const html.Document, viewport: f32, focu
     const toggle = field.kind == .checkbox or field.kind == .radio;
     const padding: f32 = if (toggle) 2 else if (button) (rect.width - rendering.buttonLabelWidth(style, font, rect.width)) / 2 else 7;
     const area = if (field.kind.editable()) textArea(rect, style, font, field.kind == .multiline) else rect;
-    var line_start: usize = 0;
     var y = if (field.kind.editable()) area.y else rect.y + @max(0, (rect.height - font.size * 1.35) / 2);
     const line_height = font.size * 1.35;
     if (doc.get(id).tag == .button and font.wrap_text) {
@@ -139,26 +138,18 @@ fn drawField(canvas: ?*anyopaque, doc: *const html.Document, viewport: f32, focu
         }
         return;
     }
-    while (line_start < value.len and y + line_height <= rect.y + rect.height + 0.5) {
-        var end = @min(value.len, line_start + 256);
-        if (field.kind == .multiline) {
-            end = @min(end, std.mem.indexOfAnyPos(u8, value, line_start, "\r\n") orelse value.len);
-        }
-        const next_line = std.mem.indexOfScalarPos(u8, value, line_start, '\n') orelse value.len;
-        while (end < value.len and end > line_start and value[end] & 0xc0 == 0x80) end -= 1;
-        const available = if (field.kind.editable()) area.width else rect.width - 2 * padding - indicator;
-        while (end > line_start and measure(value[line_start..end], font) > available) {
-            end -= 1;
-            while (end > line_start and value[end] & 0xc0 == 0x80) end -= 1;
-        }
-        if (end > line_start) {
-            const text = value[line_start..end];
+    const available = if (field.kind.editable()) area.width else rect.width - 2 * padding - indicator;
+    var lines = std.mem.splitScalar(u8, value, '\n');
+    while (y + line_height <= rect.y + rect.height + 0.5) {
+        const line = if (field.kind == .multiline) lines.next() orelse break else value;
+        const end = if (field.kind == .multiline) std.mem.indexOfScalar(u8, line, '\r') orelse line.len else line.len;
+        const text = rendering.fittingText(measure, line[0..end], font, available);
+        if (text.len != 0) {
             const width = measure(text, font);
             const x = if (field.kind.editable()) area.x else if (button or toggle) rect.x + @max(padding, (rect.width - width) / 2) else rect.x + padding;
             platform_text(canvas, .{ .x = x, .y = y, .width = width, .height = line_height }, text.ptr, text.len, NativeFont.from(font), color);
         }
-        if (field.kind != .multiline or next_line >= value.len) break;
-        line_start = next_line + 1;
+        if (field.kind != .multiline) break;
         y += line_height;
     }
     if (indicator > 0) {

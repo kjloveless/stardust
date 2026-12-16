@@ -1,7 +1,8 @@
+const scripts = @import("browser/scripts.zig");
 const std = @import("std");
 const nav = @import("navigation.zig");
 const allocator = std.heap.c_allocator;
-const app = @import("browser.zig");
+const app = @import("browser/api.zig");
 const fixture_http = @import("smoke_http.zig");
 const complete = fixture_http.complete;
 const png = fixture_http.png;
@@ -38,12 +39,12 @@ export fn browser_check_controlled_script() bool {
 
 export fn browser_replay_scripts(path: [*:0]const u8, data: [*]const u8, length: usize, csp: [*:0]const u8) bool {
     if (length == 0 or length > nav.max_document) return false;
-    app.fixture_transport = true;
-    app.replaying_scripts = true;
+    browser.fixture_transport = true;
+    browser.replaying_scripts = true;
     defer {
         app.browser_shutdown();
-        app.fixture_transport = false;
-        app.replaying_scripts = false;
+        browser.fixture_transport = false;
+        browser.replaying_scripts = false;
     }
     const origin = "https://127.0.0.1:8443";
     if (!app.browser_set_script_origin(origin)) return false;
@@ -94,8 +95,8 @@ export fn browser_replay_scripts(path: [*:0]const u8, data: [*]const u8, length:
 }
 
 fn checkControlledScript() !void {
-    app.fixture_transport = true;
-    defer app.fixture_transport = false;
+    browser.fixture_transport = true;
+    defer browser.fixture_transport = false;
     defer app.browser_shutdown();
 
     const origin = "https://127.0.0.1:8443";
@@ -389,15 +390,15 @@ fn checkSandboxedScript() !void {
     const button = page.doc.find("change") orelse return error.NoDemoButton;
     const result = page.doc.find("result") orelse return error.NoDemoResult;
     if (std.mem.indexOfScalar(u32, page.script_handlers, button) == null) return error.NoClickHandler;
-    browser.requestScript(.click, button);
+    scripts.dispatch(browser, .click, button);
     if (!waitForScript(page) or page.script_failed) return error.ClickFailed;
     const text = page.doc.get(result).replacement orelse return error.NoDomUpdate;
     if (!std.mem.eql(u8, text, "JavaScriptCore updated this text (1).")) return error.IncorrectDomUpdate;
-    browser.requestScript(.smoke_exception, 0);
+    scripts.dispatch(browser, .smoke_exception, 0);
     if (!waitForScript(page) or page.script_failed) return error.ExceptionReplyFailed;
     if (std.mem.indexOf(u8, page.script_diagnostic orelse "", "stardust smoke test") == null) return error.MissingException;
     const old_generation = browser.page_generation;
-    browser.requestScript(.smoke_timeout, 0);
+    scripts.dispatch(browser, .smoke_timeout, 0);
     if (!waitForScript(page) or !page.script_failed) return error.HungWorkerNotStopped;
     app.browser_demo();
     const fresh = browser.page orelse return error.NoReloadedDemo;

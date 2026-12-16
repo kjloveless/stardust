@@ -2,8 +2,10 @@
 
 ## Where to start
 
-- [browser.zig](../src/browser.zig) handles navigation, requests, and callbacks from the native window.
+- [browser/api.zig](../src/browser/api.zig) receives native callbacks. [browser.zig](../src/browser.zig) owns navigation, matches replies to active requests, and installs the next page.
+- [loader.zig](../src/browser/loader.zig) schedules resources and handles cache validation. [scripts.zig](../src/browser/scripts.zig) coordinates the script worker, timers, and fetches. [input.zig](../src/browser/input.zig) handles links, focus, and forms.
 - [page.zig](../src/page.zig) owns a loaded document. Follow it through [HTML](../src/document.zig), [CSS](../src/css.zig), [layout](../src/layout.zig), and [painting](../src/paint.zig).
+- [css_sheet.zig](../src/css_sheet.zig) parses and indexes stylesheet rules. [layout_sizing.zig](../src/layout_sizing.zig) measures content before placement. [layout_text.zig](../src/layout_text.zig) handles fonts and text fitting.
 - [macos.m](../src/macos.m) and [windows.zig](../src/windows.zig) handle native controls and input. Each platform has separate graphics, network, and script host files.
 
 ## Tests

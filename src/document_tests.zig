@@ -375,3 +375,28 @@ test "form attributes share decoded text and keep literal method tokens" {
     try std.testing.expectEqualStrings("a&b", option.value.?);
     try std.testing.expect(option.selected);
 }
+
+test "spacing shorthands expand in order and reject invalid declarations atomically" {
+    const decl = try css.parseDeclarations(std.testing.allocator, "margin-left: -4px !important; margin: 6px 7px 8px;" ++
+        "padding: 1px 2px 3px 4px; padding: 9px -1px; gap: 2px; gap: 3px 4px 5px;");
+    const style = decl.style;
+    try std.testing.expectEqual(css.Sides{ .top = 6, .right = 7, .bottom = 8, .left = -4 }, style.margins(16, 100, 0));
+    try std.testing.expectEqual(css.Sides{ .top = 1, .right = 2, .bottom = 3, .left = 4 }, style.padding(16, 100, 0));
+    try std.testing.expectEqual(2, style.row_gap.?.value);
+    try std.testing.expectEqual(2, style.column_gap.?.value);
+}
+
+test "first layer overrides hints and ranks variables like ordinary declarations" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const doc = try Document.parse(arena.allocator(),
+        \\<style>
+        \\@layer base { * { width:32px; --size:18px!important; height:18px!important } }
+        \\@layer theme { #icon { --size:24px!important; height:24px!important } }
+        \\</style><img id=icon width=80 style="font-size:var(--size)">
+    , false);
+    const style = doc.cascade(doc.find("icon").?, 320);
+    try std.testing.expectEqual(32, style.width.?.value);
+    try std.testing.expectEqual(18, style.height.?.value);
+    try std.testing.expectEqual(style.height, style.size);
+}

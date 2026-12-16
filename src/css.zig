@@ -8,7 +8,10 @@ const trim = tokens.trim;
 const identifierLength = tokens.identifierLength;
 const Parts = tokens.Parts;
 const selector_parser = @import("css_selectors.zig");
-const SelectorParts = selector_parser.SelectorParts;
+const sheets = @import("css_sheet.zig");
+pub const Sheet = sheets.Sheet;
+pub const screenMedia = sheets.screenMedia;
+pub const parse = sheets.parse;
 pub const Selector = selector_parser.Selector;
 pub const parseQuery = selector_parser.parseQuery;
 
@@ -129,7 +132,7 @@ pub const Length = struct {
         return if (self.unit == .vw) .{ .value = self.value * viewport / 100 } else self;
     }
 
-    fn parse(value: []const u8) ?Length {
+    pub fn parse(value: []const u8) ?Length {
         const operation = product(value) orelse return literal(value);
         const lhs = operation.left;
         const rhs = operation.right;
@@ -351,38 +354,25 @@ const Custom = struct { name: []const u8, value: []const u8, important: bool };
 const Variable = struct {
     name: []const u8,
     value: ?[]const u8 = null,
-    priority: Priority = .{},
+    priority: Priority = .initial,
 
-    fn apply(self: *Variable, decl: Declarations, specificity: u64, order: u64, layer: u32) void {
-        self.consider(decl.custom, specificity, order, layer);
+    pub fn apply(self: *Variable, decl: Declarations, source: Priority) void {
+        self.consider(decl.custom, source);
     }
 
-    fn consider(self: *Variable, items: []const Custom, specificity: u64, order: u64, layer: u32) void {
+    fn consider(self: *Variable, items: []const Custom, source: Priority) void {
         for (items) |item| {
             if (!std.mem.eql(u8, item.name, self.name)) continue;
-            const priority = Priority{ .specificity = specificity, .order = order, .layer = layer, .important = item.important };
-            if (self.value == null or priority.atLeast(self.priority)) {
-                self.value = item.value;
-                self.priority = priority;
-            }
+            if (self.priority.accept(source, item.important)) self.value = item.value;
         }
     }
 };
 
-// Split at top-level separators, keeping quoted strings and functions intact.
 fn variableStart(text: []const u8) ?usize {
-    var quote: u8 = 0;
-    var escaped = false;
+    var quoting: tokens.Quoting = .{};
     for (text, 0..) |c, i| {
-        if (escaped) {
-            escaped = false;
-        } else if (c == '\\') {
-            escaped = true;
-        } else if (quote != 0) {
-            if (quote == c) quote = 0;
-        } else if (c == '\'' or c == '"') {
-            quote = c;
-        } else if ((c == 'v' or c == 'V') and (i == 0 or identifierLength(text[i - 1 .. i]) == 0) and std.ascii.startsWithIgnoreCase(text[i..], "var(")) return i;
+        if (quoting.consume(c)) continue;
+        if ((c == 'v' or c == 'V') and (i == 0 or identifierLength(text[i - 1 .. i]) == 0) and std.ascii.startsWithIgnoreCase(text[i..], "var(")) return i;
     }
     return null;
 }
@@ -391,7 +381,7 @@ fn variableStart(text: []const u8) ?usize {
 // dictionary onto each descendant. Ranges survive backing array growth.
 pub const VariableCache = struct {
     const Range = struct { start: usize, end: usize };
-    const Match = struct { items: []const Custom, specificity: u64, order: u64, layer: u32 };
+    const Match = struct { items: []const Custom, source: Priority };
     ranges: std.AutoHashMapUnmanaged(u32, Range) = .empty,
     matches: std.ArrayList(Match) = .empty,
 
@@ -409,9 +399,9 @@ pub const VariableCache = struct {
         cache: *VariableCache,
         failed: bool = false,
 
-        fn apply(self: *Collector, decl: Declarations, specificity: u64, order: u64, layer: u32) void {
+        pub fn apply(self: *Collector, decl: Declarations, source: Priority) void {
             if (decl.custom.len == 0) return;
-            self.cache.matches.append(self.allocator, .{ .items = decl.custom, .specificity = specificity, .order = order, .layer = layer }) catch {
+            self.cache.matches.append(self.allocator, .{ .items = decl.custom, .source = source }) catch {
                 self.failed = true;
             };
         }
@@ -435,7 +425,7 @@ pub const VariableCache = struct {
             break :blk span;
         };
         for (self.matches.items[range.start..range.end]) |match|
-            query.consider(match.items, match.specificity, match.order, match.layer);
+            query.consider(match.items, match.source);
     }
 };
 
@@ -445,7 +435,7 @@ pub fn applyRules(document: anytype, id: u32, viewport: f32, target: anytype) vo
         const style = document.get(key);
         if (style.style_active) style.sheet.apply(document, id, order, viewport, target);
     }
-    target.apply(document.get(id).inline_style, std.math.maxInt(u64), 0, unlayered);
+    target.apply(document.get(id).inline_style, .{ .specificity = std.math.maxInt(u64) });
 }
 
 const Expansion = struct {
@@ -546,7 +536,7 @@ pub const Declarations = struct {
         }
         const expression = try allocator.create(Expression);
         expression.* = .{ .property = property, .value = value };
-        for (property.targets()) |field| {
+        for (propertyTargets(property)) |field| {
             const i = @backingInt(field);
             if (!important and self.important[i]) continue;
             self.pending.?[i] = expression;
@@ -557,7 +547,7 @@ pub const Declarations = struct {
         }
     }
 
-    fn empty(self: Declarations) bool {
+    pub fn empty(self: Declarations) bool {
         if (self.custom.len != 0 or self.pending != null) return false;
         inline for (fields) |name| {
             if (@field(self.style, name) != null) return false;
@@ -566,16 +556,26 @@ pub const Declarations = struct {
     }
 };
 
-const unlayered = std.math.maxInt(u32);
-const Priority = struct {
-    hint: bool = false,
+pub const unlayered = std.math.maxInt(u32);
+pub const Priority = struct {
+    // Presentational hints precede even a zero-specificity rule in the
+    // first layer. A tie goes to the incoming declaration.
+    const initial: Priority = .{ .layer = 0 };
+
     layer: u32 = unlayered,
     important: bool = false,
     specificity: u64 = 0,
     order: u64 = 0,
 
+    fn accept(self: *Priority, source: Priority, important: bool) bool {
+        var candidate = source;
+        candidate.important = important;
+        if (!candidate.atLeast(self.*)) return false;
+        self.* = candidate;
+        return true;
+    }
+
     fn atLeast(self: Priority, previous: Priority) bool {
-        if (self.hint != previous.hint) return previous.hint;
         if (self.important != previous.important) return self.important;
         // Inline declarations outrank stylesheet rules of equal importance.
         const inline_style = std.math.maxInt(u64);
@@ -589,18 +589,15 @@ const Priority = struct {
 pub const Cascade = struct {
     style: Style = .{},
     pending: Pending = @splat(null),
-    priorities: [fields.len]Priority = @splat(.{ .hint = true }),
+    priorities: [fields.len]Priority = @splat(.initial),
 
-    fn apply(self: *Cascade, decl: Declarations, specificity: u64, order: u64, layer: u32) void {
+    pub fn apply(self: *Cascade, decl: Declarations, source: Priority) void {
         inline for (fields, 0..) |field, index| {
             const deferred = if (decl.pending) |values| values[index] else null;
-            if (deferred != null or @field(decl.style, field) != null) {
-                const priority: Priority = .{ .layer = layer, .important = decl.important[index], .specificity = specificity, .order = order };
-                if ((@field(self.style, field) == null and self.pending[index] == null) or priority.atLeast(self.priorities[index])) {
-                    self.pending[index] = deferred;
-                    @field(self.style, field) = @field(decl.style, field);
-                    self.priorities[index] = priority;
-                }
+            const value = @field(decl.style, field);
+            if ((value != null or deferred != null) and self.priorities[index].accept(source, decl.important[index])) {
+                self.pending[index] = deferred;
+                @field(self.style, field) = value;
             }
         }
     }
@@ -622,360 +619,18 @@ pub const Cascade = struct {
             }
         }
         if (result.inherit_color == true) result.color = null;
-        if (result.line_height) |*line| {
-            if (line.* == .length) line.length = line.length.computed(viewport);
+        inline for (.{ "line_height", "basis" }) |field| {
+            if (@field(result, field)) |*value| {
+                if (value.* == .length) value.length = value.length.computed(viewport);
+            }
         }
-        if (result.basis) |*basis| {
-            if (basis.* == .length) basis.length = basis.length.computed(viewport);
+        inline for (.{ "width", "height" }) |field| {
+            const length = &@field(result, field);
+            if (length.* != null and length.*.?.unit == .auto) length.* = null;
         }
-        if (result.width) |w| if (w.unit == .auto) {
-            result.width = null;
-        };
-        if (result.height) |h| if (h.unit == .auto) {
-            result.height = null;
-        };
         return result;
     }
 };
-
-// Screen media matching shared by linked and embedded sheets. Preserve
-// the previous behavior for media features we do not yet understand.
-pub fn screenMedia(value: []const u8, width: f32) bool {
-    var alternatives = Parts{ .remaining = value, .separators = "," };
-    while (alternatives.next()) |part| {
-        var query = trim(part);
-        const negate = Media.consumeWord(&query, "not");
-        if (Media.consumeWord(&query, "print") or Media.consumeWord(&query, "speech")) {
-            if (negate) return true;
-            continue;
-        }
-        const bounds = Media.parseConditions(query) orelse return true;
-        if (bounds.matches(width) != negate) return true;
-    }
-    return trim(value).len == 0;
-}
-
-const Media = struct {
-    min: f32 = 0,
-    max: f32 = std.math.inf(f32),
-    min_inclusive: bool = true,
-    max_inclusive: bool = true,
-
-    fn matches(self: Media, width: f32) bool {
-        return (width > self.min or (self.min_inclusive and width == self.min)) and
-            (width < self.max or (self.max_inclusive and width == self.max));
-    }
-
-    fn intersect(self: Media, other: Media) Media {
-        return .{
-            .min = @max(self.min, other.min),
-            .max = @min(self.max, other.max),
-            .min_inclusive = if (self.min == other.min)
-                self.min_inclusive and other.min_inclusive
-            else if (self.min > other.min) self.min_inclusive else other.min_inclusive,
-            .max_inclusive = if (self.max == other.max)
-                self.max_inclusive and other.max_inclusive
-            else if (self.max < other.max) self.max_inclusive else other.max_inclusive,
-        };
-    }
-
-    fn parse(prelude: []const u8) ?Media {
-        if (!std.ascii.startsWithIgnoreCase(prelude, "@media")) return null;
-        return parseConditions(trim(prelude["@media".len..]));
-    }
-
-    fn parseContainer(raw: []const u8) ?Media {
-        var query = raw;
-        const negate = consumeWord(&query, "not");
-        if (query.len == 0 or query[0] != '(') return null;
-        const bounds = parseConditions(query) orelse return null;
-        if (!negate) return bounds;
-        // A single half-open range has a representable complement.
-        if (bounds.max == std.math.inf(f32)) return .{ .max = bounds.min, .max_inclusive = !bounds.min_inclusive };
-        if (bounds.min == 0 and bounds.min_inclusive) return .{ .min = bounds.max, .min_inclusive = !bounds.max_inclusive };
-        return null;
-    }
-
-    fn parseConditions(raw: []const u8) ?Media {
-        var query = raw;
-        const only = consumeWord(&query, "only");
-        if (consumeWord(&query, "screen") or consumeWord(&query, "all")) {
-            if (query.len == 0) return .{};
-            if (!consumeWord(&query, "and")) return null;
-        } else if (only) return null;
-        var combined: Media = .{};
-        while (query.len > 0 and query[0] == '(') {
-            const args = query[1..];
-            const close = tokens.delimiter(args, ")");
-            if (close == args.len) return null;
-            combined = combined.intersect(parseFeature(trim(args[0..close])) orelse return null);
-            query = trim(args[close + 1 ..]);
-            if (query.len == 0) return combined;
-            if (!consumeWord(&query, "and")) return null;
-        }
-        return null;
-    }
-
-    fn consumeWord(input: *[]const u8, word: []const u8) bool {
-        if (!std.ascii.startsWithIgnoreCase(input.*, word)) return false;
-        if (input.len > word.len and !std.ascii.isWhitespace(input.*[word.len])) return false;
-        input.* = trim(input.*[word.len..]);
-        return true;
-    }
-
-    fn parseFeature(condition: []const u8) ?Media {
-        const operator_start = std.mem.indexOfAny(u8, condition, ":<>=") orelse return null;
-        const feature = trim(condition[0..operator_start]);
-        var operator_end = operator_start + 1;
-        if (operator_end < condition.len and condition[operator_end] == '=') operator_end += 1;
-        const operator = condition[operator_start..operator_end];
-        const length = Length.parse(trim(condition[operator_end..])) orelse return null;
-        if (length.unit == .percent or length.unit == .vw) return null;
-        const amount = length.resolve(16, 16);
-        if (eql(operator, ":")) {
-            if (eql(feature, "min-width")) return .{ .min = amount };
-            if (eql(feature, "max-width")) return .{ .max = amount };
-            return if (eql(feature, "width")) .{ .min = amount, .max = amount } else null;
-        }
-        if (!eql(feature, "width")) return null;
-        if (eql(operator, "<")) return .{ .max = amount, .max_inclusive = false };
-        if (eql(operator, "<=")) return .{ .max = amount };
-        if (eql(operator, ">")) return .{ .min = amount, .min_inclusive = false };
-        if (eql(operator, ">=")) return .{ .min = amount };
-        if (eql(operator, "=")) return .{ .min = amount, .max = amount };
-        return null;
-    }
-};
-
-const Layer = struct {
-    name: []const u8,
-    order: u32,
-};
-const Rule = struct {
-    layer: ?usize,
-    selector: Selector,
-    declarations: usize,
-    media: Media,
-    container: ?Media,
-    next: ?usize = null,
-};
-
-pub const Sheet = struct {
-    layers: []Layer = &.{},
-    rules: []const Rule = &.{},
-    declarations: []const Declarations = &.{},
-    ids: std.StringHashMapUnmanaged(usize) = .empty,
-    classes: std.StringHashMapUnmanaged(usize) = .empty,
-    tags: std.StringHashMapUnmanaged(usize) = .empty,
-    universal: ?usize = null,
-
-    pub fn apply(self: *const Sheet, document: anytype, id: anytype, order: usize, viewport: f32, cascade: anytype) void {
-        const node = document.get(id);
-        if (node.id.len != 0) self.applyChain(self.ids.get(node.id), document, id, order, viewport, cascade);
-        var classes = std.mem.tokenizeAny(u8, node.class, whitespace);
-        while (classes.next()) |class| self.applyChain(self.classes.get(class), document, id, order, viewport, cascade);
-        self.applyChain(self.tags.get(node.name), document, id, order, viewport, cascade);
-        self.applyChain(self.universal, document, id, order, viewport, cascade);
-    }
-
-    fn applyChain(self: *const Sheet, first: ?usize, document: anytype, id: anytype, order: usize, viewport: f32, cascade: anytype) void {
-        var next = first;
-        while (next) |index| {
-            const rule = self.rules[index];
-            next = rule.next;
-            if (rule.container) |condition| {
-                const width = document.containerWidth(id) orelse continue;
-                if (!condition.matches(width)) continue;
-            }
-            if (rule.media.matches(viewport) and rule.selector.matches(document, id)) {
-                const source_order = (@as(u64, order) << 32) | index;
-                const layer = if (rule.layer) |index_in_sheet| self.layers[index_in_sheet].order else unlayered;
-                cascade.apply(self.declarations[rule.declarations], rule.selector.specificity, source_order, layer);
-            }
-        }
-    }
-
-    fn addRules(self: *Sheet, allocator: Allocator, rules: *std.ArrayList(Rule), declarations: *std.ArrayList(Declarations), prelude: []const u8, decl: Declarations, media: Media, container: ?Media, layer: ?usize) !void {
-        const group = declarations.items.len;
-        const first_rule = rules.items.len;
-        var selectors: SelectorParts = .{ .remaining = prelude };
-        while (selectors.next()) |part| {
-            const selector = try selector_parser.parseSelector(allocator, part) orelse continue;
-            const next = try self.addToIndex(allocator, selector, rules.items.len);
-            try rules.append(allocator, .{ .layer = layer, .selector = selector, .declarations = group, .media = media, .container = container, .next = next });
-        }
-        if (rules.items.len != first_rule) try declarations.append(allocator, decl);
-    }
-
-    fn addToIndex(self: *Sheet, allocator: Allocator, selector: Selector, rule: usize) !?usize {
-        const key = selector.indexKey() orelse {
-            const previous = self.universal;
-            self.universal = rule;
-            return previous;
-        };
-        const previous = switch (key) {
-            .id => |name| try self.ids.fetchPut(allocator, name, rule),
-            .class => |name| try self.classes.fetchPut(allocator, name, rule),
-            .tag => |name| try self.tags.fetchPut(allocator, name, rule),
-        };
-        return if (previous) |entry| entry.value else null;
-    }
-};
-
-// Find the declaration prefix before a nested rule. Strings and function
-// arguments can contain semicolons or braces, for example in a data URL.
-fn declarationEnd(body: []const u8) usize {
-    var end: usize = 0;
-    var quote: u8 = 0;
-    var depth: usize = 0;
-    var escaped = false;
-    for (body, 0..) |c, i| {
-        if (escaped) {
-            escaped = false;
-        } else if (c == '\\') {
-            escaped = true;
-        } else if (quote != 0) {
-            if (c == quote) quote = 0;
-        } else switch (c) {
-            '\'', '"' => quote = c,
-            '(' => depth += 1,
-            ')' => depth -|= 1,
-            ';' => if (depth == 0) {
-                end = i + 1;
-            },
-            '{' => if (depth == 0) return end,
-            else => {},
-        }
-    }
-    return body.len;
-}
-
-// A single parent can be substituted directly. Parent lists require :is()
-// specificity, so leave those nested rules unsupported until :is() is parsed.
-fn nestedSelectors(allocator: Allocator, parent: []const u8, children: []const u8, budget: *usize) !?[]const u8 {
-    if (tokens.delimiter(parent, ",") != parent.len) return null;
-    var parts = SelectorParts{ .remaining = children };
-    var expanded: std.ArrayList(u8) = .empty;
-    while (parts.next()) |raw| {
-        const child = trim(raw);
-        if (child.len == 0) return null;
-        const explicit = child[0] == '&';
-        const rest = if (explicit) child[1..] else child;
-        if (std.mem.indexOfScalar(u8, rest, '&') != null) return null;
-        if (explicit and rest.len != 0 and identifierLength(rest) != 0) return null;
-        const size = parent.len + rest.len + 2;
-        if (size > budget.*) return null;
-        budget.* -= size;
-        if (expanded.items.len != 0) try expanded.append(allocator, ',');
-        try expanded.appendSlice(allocator, parent);
-        if (!explicit) try expanded.append(allocator, ' ');
-        try expanded.appendSlice(allocator, rest);
-    }
-    return expanded.items;
-}
-
-pub fn parse(allocator: Allocator, input: []const u8) !Sheet {
-    if (!std.unicode.utf8ValidateSlice(input)) return error.InvalidUtf8;
-    var cleaned: std.ArrayList(u8) = .empty;
-    var remaining = input;
-    while (std.mem.indexOf(u8, remaining, "/*")) |offset| {
-        try cleaned.appendSlice(allocator, remaining[0..offset]);
-        try cleaned.append(allocator, ' ');
-        remaining = remaining[offset + 2 ..];
-        const end = std.mem.indexOf(u8, remaining, "*/") orelse {
-            remaining = "";
-            break;
-        };
-        remaining = remaining[end + 2 ..];
-    }
-    try cleaned.appendSlice(allocator, remaining);
-
-    var sheet: Sheet = .{};
-    var rules: std.ArrayList(Rule) = .empty;
-    var declarations: std.ArrayList(Declarations) = .empty;
-    var layers: std.ArrayList(Layer) = .empty;
-    const Source = struct {
-        remaining: []const u8,
-        media: Media,
-        container: ?Media = null,
-        layer: ?usize = null,
-        parent: ?[]const u8 = null,
-    };
-    // Bound the space spent expanding parent selectors on untrusted CSS.
-    var expansion_budget = input.len *| 4;
-    var suspended: std.ArrayList(Source) = .empty;
-    defer suspended.deinit(allocator);
-    var source: Source = .{ .remaining = trim(cleaned.items), .media = .{} };
-    while (true) {
-        if (source.parent) |parent| {
-            const split = declarationEnd(source.remaining);
-            if (split != 0) {
-                const decl = try parseDeclarations(allocator, source.remaining[0..split]);
-                source.remaining = trim(source.remaining[split..]);
-                if (!decl.empty()) try sheet.addRules(allocator, &rules, &declarations, parent, decl, source.media, source.container, source.layer);
-            }
-        }
-        // Escaped braces in utility selectors do not open rules.
-        const start = tokens.delimiter(source.remaining, "{");
-        const prelude = trim(source.remaining[0..start]);
-        const at_rule = std.mem.startsWith(u8, prelude, "@");
-        if (at_rule) {
-            if (std.mem.indexOfScalar(u8, source.remaining[0..start], ';')) |semicolon| {
-                const statement = trim(source.remaining[0..semicolon]);
-                if (source.layer == null and std.ascii.startsWithIgnoreCase(statement, "@layer ")) {
-                    var names = std.mem.splitScalar(u8, statement[7..], ',');
-                    while (names.next()) |token| {
-                        const name = trim(token);
-                        if (name.len != 0 and identifierLength(name) == name.len)
-                            try layers.append(allocator, .{ .name = name, .order = @intCast(layers.items.len) });
-                    }
-                }
-                source.remaining = trim(source.remaining[semicolon + 1 ..]);
-                continue;
-            }
-        }
-        if (start == source.remaining.len) {
-            source = suspended.pop() orelse break;
-            continue;
-        }
-        const end = cssBlockEnd(source.remaining, start + 1) orelse {
-            source = suspended.pop() orelse break;
-            continue;
-        };
-        const body = source.remaining[start + 1 .. end];
-        source.remaining = trim(source.remaining[end + 1 ..]);
-        if (at_rule) {
-            if (Media.parse(prelude)) |media| {
-                try suspended.append(allocator, source);
-                source = .{ .remaining = trim(body), .media = source.media.intersect(media), .container = source.container, .layer = source.layer, .parent = source.parent };
-            } else if (std.ascii.startsWithIgnoreCase(prelude, "@container")) {
-                const query = trim(prelude["@container".len..]);
-                const constraint = Media.parseContainer(query) orelse continue;
-                try suspended.append(allocator, source);
-                source.remaining = trim(body);
-                source.container = if (source.container) |outer| outer.intersect(constraint) else constraint;
-            } else if (source.parent == null and source.layer == null and (eql(prelude, "@layer") or std.ascii.startsWithIgnoreCase(prelude, "@layer "))) {
-                const name = trim(prelude[6..]);
-                if (identifierLength(name) != name.len) continue;
-                try suspended.append(allocator, source);
-                source = .{ .remaining = trim(body), .media = source.media, .container = source.container, .layer = layers.items.len };
-                try layers.append(allocator, .{ .name = name, .order = @intCast(layers.items.len) });
-            }
-            continue;
-        }
-        const selectors = if (source.parent) |parent|
-            try nestedSelectors(allocator, parent, prelude, &expansion_budget) orelse continue
-        else
-            prelude;
-        // In a style block, declarations and nested rules can alternate.
-        try suspended.append(allocator, source);
-        source = .{ .remaining = trim(body), .media = source.media, .container = source.container, .layer = source.layer, .parent = selectors };
-    }
-    sheet.layers = try layers.toOwnedSlice(allocator);
-    sheet.rules = try rules.toOwnedSlice(allocator);
-    sheet.declarations = try declarations.toOwnedSlice(allocator);
-    return sheet;
-}
 
 fn stripImportant(value: *[]const u8) bool {
     const bang = std.mem.lastIndexOfScalar(u8, value.*, '!') orelse return false;
@@ -986,194 +641,121 @@ fn stripImportant(value: *[]const u8) bool {
 
 const Field = std.meta.FieldEnum(Style);
 
-const Property = enum {
-    width,
-    height,
-    color,
-    background,
-    background_image,
-    background_size,
-    background_shorthand,
-    border_color,
-    border_width,
-    border,
-    family,
-    italic,
-    line_height,
-    text_align,
-    vertical_align,
-    border_box,
-    radius,
-    min_width,
-    max_width,
-    size,
-    bold,
-    underline,
-    white_space,
-    wrap_anywhere,
-    overflow,
-    overflow_x,
-    overflow_y,
-    ellipsis,
-    display,
-    inline_container,
-    grid_columns,
-    grid_column,
-    grid_row,
-    grid_start,
-    position,
-    fill,
-    visible,
-    opacity,
-    clip_path,
-    pointer_events,
-    list_marker,
-    order,
-    direction,
-    wrap,
-    justify,
-    align_items,
-    align_self,
-    flex,
-    gap,
-    margin,
-    padding,
-    margin_inline,
-    margin_block,
-    padding_inline,
-    padding_block,
-    margin_left,
-    margin_right,
-    margin_top,
-    margin_bottom,
-    padding_left,
-    padding_right,
-    padding_top,
-    padding_bottom,
-    column_gap,
-    row_gap,
-    top,
-    right,
-    left,
-    basis,
-    grow,
-    shrink,
-
-    fn targets(self: Property) []const Field {
-        return switch (self) {
-            .grid_column => &.{ .grid_start, .grid_span },
-            .border => &.{ .border_width, .border_color },
-            .background_shorthand => &.{ .background, .background_image, .background_size },
-            .color => &.{ .color, .inherit_color },
-            .overflow => &.{ .overflow_x, .overflow_y },
-            .flex => &.{ .grow, .shrink, .basis },
-            .gap => &.{ .row_gap, .column_gap },
-            .padding => &.{ .padding_top, .padding_right, .padding_bottom, .padding_left },
-            .padding_inline => &.{ .padding_left, .padding_right },
-            .padding_block => &.{ .padding_top, .padding_bottom },
-            .margin => &.{ .margin_top, .margin_right, .margin_bottom, .margin_left },
-            .margin_inline => &.{ .margin_left, .margin_right },
-            .margin_block => &.{ .margin_top, .margin_bottom },
-            inline else => |property| &.{@field(Field, @tagName(property))},
-        };
-    }
-
-    fn parse(name: []const u8) ?Property {
-        const names = std.StaticStringMap(Property).initComptime(.{
-            .{ "align-items", .align_items },
-            .{ "align-self", .align_self },
-            .{ "background", .background_shorthand },
-            .{ "background-image", .background_image },
-            .{ "background-size", .background_size },
-            .{ "background-color", .background },
-            .{ "block-size", .height },
-            .{ "border", .border },
-            .{ "border-color", .border_color },
-            .{ "border-radius", .radius },
-            .{ "border-width", .border_width },
-            .{ "box-sizing", .border_box },
-            .{ "color", .color },
-            .{ "column-gap", .column_gap },
-            .{ "display", .display },
-            .{ "container-type", .inline_container },
-            .{ "grid-template-columns", .grid_columns },
-            .{ "grid-column", .grid_column },
-            .{ "grid-row-start", .grid_row },
-            .{ "grid-column-start", .grid_start },
-            .{ "fill", .fill },
-            .{ "flex", .flex },
-            .{ "flex-basis", .basis },
-            .{ "flex-direction", .direction },
-            .{ "flex-grow", .grow },
-            .{ "flex-shrink", .shrink },
-            .{ "flex-wrap", .wrap },
-            .{ "font-family", .family },
-            .{ "font-size", .size },
-            .{ "font-style", .italic },
-            .{ "font-weight", .bold },
-            .{ "gap", .gap },
-            .{ "height", .height },
-            .{ "inline-size", .width },
-            .{ "justify-content", .justify },
-            .{ "left", .left },
-            .{ "line-height", .line_height },
-            .{ "list-style", .list_marker },
-            .{ "list-style-type", .list_marker },
-            .{ "margin", .margin },
-            .{ "margin-block", .margin_block },
-            .{ "margin-block-end", .margin_bottom },
-            .{ "margin-block-start", .margin_top },
-            .{ "margin-bottom", .margin_bottom },
-            .{ "margin-inline", .margin_inline },
-            .{ "margin-inline-end", .margin_right },
-            .{ "margin-inline-start", .margin_left },
-            .{ "margin-left", .margin_left },
-            .{ "margin-right", .margin_right },
-            .{ "margin-top", .margin_top },
-            .{ "max-inline-size", .max_width },
-            .{ "max-width", .max_width },
-            .{ "min-inline-size", .min_width },
-            .{ "min-width", .min_width },
-            .{ "order", .order },
-            .{ "overflow", .overflow },
-            .{ "overflow-wrap", .wrap_anywhere },
-            .{ "overflow-x", .overflow_x },
-            .{ "overflow-y", .overflow_y },
-            .{ "padding", .padding },
-            .{ "padding-block", .padding_block },
-            .{ "padding-block-end", .padding_bottom },
-            .{ "padding-block-start", .padding_top },
-            .{ "padding-bottom", .padding_bottom },
-            .{ "padding-inline", .padding_inline },
-            .{ "padding-inline-end", .padding_right },
-            .{ "padding-inline-start", .padding_left },
-            .{ "padding-left", .padding_left },
-            .{ "padding-right", .padding_right },
-            .{ "padding-top", .padding_top },
-            .{ "position", .position },
-            .{ "right", .right },
-            .{ "row-gap", .row_gap },
-            .{ "text-align", .text_align },
-            .{ "text-decoration", .underline },
-            .{ "text-decoration-line", .underline },
-            .{ "text-overflow", .ellipsis },
-            .{ "top", .top },
-            .{ "vertical-align", .vertical_align },
-            .{ "visibility", .visible },
-            .{ "opacity", .opacity },
-            .{ "pointer-events", .pointer_events },
-            .{ "clip-path", .clip_path },
-            .{ "white-space", .white_space },
-            .{ "width", .width },
-            .{ "word-wrap", .wrap_anywhere },
-        });
-        var lower: [32]u8 = undefined;
-        if (name.len > lower.len) return null;
-        return names.get(std.ascii.lowerString(&lower, name));
-    }
+// The parser and the lookup table share one list of supported spellings.
+const properties = .{
+    .align_items = .{"align-items"},
+    .align_self = .{"align-self"},
+    .background_shorthand = .{"background"},
+    .background_image = .{"background-image"},
+    .background_size = .{"background-size"},
+    .background = .{"background-color"},
+    .height = .{ "block-size", "height" },
+    .border = .{"border"},
+    .border_color = .{"border-color"},
+    .radius = .{"border-radius"},
+    .border_width = .{"border-width"},
+    .border_box = .{"box-sizing"},
+    .color = .{"color"},
+    .column_gap = .{"column-gap"},
+    .display = .{"display"},
+    .inline_container = .{"container-type"},
+    .grid_columns = .{"grid-template-columns"},
+    .grid_column = .{"grid-column"},
+    .grid_row = .{"grid-row-start"},
+    .grid_start = .{"grid-column-start"},
+    .fill = .{"fill"},
+    .flex = .{"flex"},
+    .basis = .{"flex-basis"},
+    .direction = .{"flex-direction"},
+    .grow = .{"flex-grow"},
+    .shrink = .{"flex-shrink"},
+    .wrap = .{"flex-wrap"},
+    .family = .{"font-family"},
+    .size = .{"font-size"},
+    .italic = .{"font-style"},
+    .bold = .{"font-weight"},
+    .gap = .{"gap"},
+    .width = .{ "inline-size", "width" },
+    .justify = .{"justify-content"},
+    .left = .{"left"},
+    .line_height = .{"line-height"},
+    .list_marker = .{ "list-style", "list-style-type" },
+    .margin = .{"margin"},
+    .margin_block = .{"margin-block"},
+    .margin_bottom = .{ "margin-block-end", "margin-bottom" },
+    .margin_top = .{ "margin-block-start", "margin-top" },
+    .margin_inline = .{"margin-inline"},
+    .margin_right = .{ "margin-inline-end", "margin-right" },
+    .margin_left = .{ "margin-inline-start", "margin-left" },
+    .max_width = .{ "max-inline-size", "max-width" },
+    .min_width = .{ "min-inline-size", "min-width" },
+    .order = .{"order"},
+    .overflow = .{"overflow"},
+    .wrap_anywhere = .{ "overflow-wrap", "word-wrap" },
+    .overflow_x = .{"overflow-x"},
+    .overflow_y = .{"overflow-y"},
+    .padding = .{"padding"},
+    .padding_block = .{"padding-block"},
+    .padding_bottom = .{ "padding-block-end", "padding-bottom" },
+    .padding_top = .{ "padding-block-start", "padding-top" },
+    .padding_inline = .{"padding-inline"},
+    .padding_right = .{ "padding-inline-end", "padding-right" },
+    .padding_left = .{ "padding-inline-start", "padding-left" },
+    .position = .{"position"},
+    .right = .{"right"},
+    .row_gap = .{"row-gap"},
+    .text_align = .{"text-align"},
+    .underline = .{ "text-decoration", "text-decoration-line" },
+    .ellipsis = .{"text-overflow"},
+    .top = .{"top"},
+    .vertical_align = .{"vertical-align"},
+    .visible = .{"visibility"},
+    .opacity = .{"opacity"},
+    .pointer_events = .{"pointer-events"},
+    .clip_path = .{"clip-path"},
+    .white_space = .{"white-space"},
 };
+const Property = std.meta.FieldEnum(@TypeOf(properties));
 
-// Only literal URLs from the stylesheet can outlive the substitution buffer.
+fn parsePropertyName(name: []const u8) ?Property {
+    const names = comptime blk: {
+        const tags = @typeInfo(@TypeOf(properties)).@"struct".field_names;
+        var count = 0;
+        for (tags) |tag| count += @field(properties, tag).len;
+        var entries: [count]struct { []const u8, Property } = undefined;
+        var i = 0;
+        for (tags) |tag| {
+            for (@field(properties, tag)) |spelling| {
+                entries[i] = .{ spelling, @field(Property, tag) };
+                i += 1;
+            }
+        }
+        break :blk std.StaticStringMap(Property).initComptime(entries);
+    };
+    var lower: [32]u8 = undefined;
+    if (name.len > lower.len) return null;
+    return names.get(std.ascii.lowerString(&lower, name));
+}
+
+fn propertyTargets(self: Property) []const Field {
+    return switch (self) {
+        .grid_column => &.{ .grid_start, .grid_span },
+        .border => &.{ .border_width, .border_color },
+        .background_shorthand => &.{ .background, .background_image, .background_size },
+        .color => &.{ .color, .inherit_color },
+        .overflow => &.{ .overflow_x, .overflow_y },
+        .flex => &.{ .grow, .shrink, .basis },
+        .gap => &.{ .row_gap, .column_gap },
+        .padding => &.{ .padding_top, .padding_right, .padding_bottom, .padding_left },
+        .padding_inline => &.{ .padding_left, .padding_right },
+        .padding_block => &.{ .padding_top, .padding_bottom },
+        .margin => &.{ .margin_top, .margin_right, .margin_bottom, .margin_left },
+        .margin_inline => &.{ .margin_left, .margin_right },
+        .margin_block => &.{ .margin_top, .margin_bottom },
+        inline else => |property| &.{@field(Field, @tagName(property))},
+    };
+}
+
 fn firstUrl(value: []const u8) ?[]const u8 {
     if (!std.ascii.startsWithIgnoreCase(value, "url(")) return null;
     const args = value[4..];
@@ -1187,7 +769,7 @@ fn firstUrl(value: []const u8) ?[]const u8 {
 fn mathTarget(property: Property, value: []const u8) ?Field {
     if (!math.recognized(value)) return null;
     // Resolve single longhands here. Shorthands still parse each component.
-    const targets = property.targets();
+    const targets = propertyTargets(property);
     if (targets.len != 1) return null;
     const field = targets[0];
     if (field == .line_height) return field;
@@ -1209,7 +791,7 @@ pub fn parseDeclarations(allocator: Allocator, input: []const u8) !Declarations 
             try custom.append(allocator, .{ .name = name, .value = value, .important = important });
             continue;
         }
-        const property = Property.parse(name) orelse continue;
+        const property = parsePropertyName(name) orelse continue;
         if (variableStart(value) != null or mathTarget(property, value) != null) {
             try result.deferValue(allocator, property, value, important);
         } else if (property == .background_image or property == .background_shorthand) {
@@ -1237,8 +819,7 @@ fn sizeValue(value: []const u8) ?Length {
 
 fn parseProperty(result: *Declarations, property: Property, value: []const u8, important: bool) void {
     switch (property) {
-        .width => result.set("width", sizeValue(value), important),
-        .height => result.set("height", sizeValue(value), important),
+        inline .width, .height, .min_width, .background_size => |prop| result.set(@tagName(prop), sizeValue(value), important),
         .color => {
             if (eql(value, "inherit") or eql(value, "unset") or eql(value, "currentcolor")) {
                 result.set("inherit_color", true, important);
@@ -1249,9 +830,9 @@ fn parseProperty(result: *Declarations, property: Property, value: []const u8, i
         },
         .background, .background_shorthand => result.set("background", color(value), important),
         .background_image => {},
-        .background_size => result.set("background_size", sizeValue(value), important),
         .border_color => result.set("border_color", color(value), important),
-        .border_width => result.set("border_width", Length.parse(value), important),
+        inline .border_width, .radius, .size, .column_gap, .row_gap, .top, .right, .left => |prop| result.set(@tagName(prop), Length.parse(value), important),
+        inline .padding_left, .padding_right, .padding_top, .padding_bottom => |prop| result.set(@tagName(prop), Length.parse(value), important),
         .border => {
             if (eql(value, "none")) result.set("border_width", .{ .value = 0 }, important);
             var parts = Parts{ .remaining = value };
@@ -1274,14 +855,8 @@ fn parseProperty(result: *Declarations, property: Property, value: []const u8, i
                 .{ "left", .left }, .{ "start", .left }, .{ "center", .center }, .{ "right", .right }, .{ "end", .right },
             }), important);
         },
-        .border_box => {
-            if (eql(value, "border-box")) result.set("border_box", true, important);
-            if (eql(value, "content-box")) result.set("border_box", false, important);
-        },
-        .radius => result.set("radius", Length.parse(value), important),
-        .min_width => result.set("min_width", if (eql(value, "auto")) .{ .value = 0, .unit = .auto } else Length.parse(value), important),
+        .border_box => result.set("border_box", keyword(bool, value, .{ .{ "border-box", true }, .{ "content-box", false } }), important),
         .max_width => result.set("max_width", if (eql(value, "none")) .{ .value = 0, .unit = .auto } else Length.parse(value), important),
-        .size => result.set("size", Length.parse(value), important),
         .bold => {
             if (eql(value, "bold")) result.set("bold", true, important) else if (eql(value, "normal")) result.set("bold", false, important) else if (std.fmt.parseInt(u16, value, 10)) |weight| {
                 result.set("bold", weight >= 600, important);
@@ -1299,10 +874,7 @@ fn parseProperty(result: *Declarations, property: Property, value: []const u8, i
             .{ "normal", .normal },   .{ "nowrap", .nowrap }, .{ "pre", .pre },        .{ "pre-wrap", .pre_wrap },
             .{ "inherit", .inherit }, .{ "unset", .inherit }, .{ "initial", .normal },
         }), important),
-        .wrap_anywhere => {
-            if (eql(value, "anywhere")) result.set("wrap_anywhere", true, important);
-            if (eql(value, "normal") or eql(value, "break-word")) result.set("wrap_anywhere", false, important);
-        },
+        .wrap_anywhere => result.set("wrap_anywhere", keyword(bool, value, .{ .{ "anywhere", true }, .{ "normal", false }, .{ "break-word", false } }), important),
         .overflow => {
             var parts = Parts{ .remaining = value };
             const x = Overflow.parse(parts.next() orelse return) orelse return;
@@ -1311,19 +883,11 @@ fn parseProperty(result: *Declarations, property: Property, value: []const u8, i
             result.set("overflow_x", x, important);
             result.set("overflow_y", y, important);
         },
-        .overflow_x => result.set("overflow_x", Overflow.parse(value), important),
-        .overflow_y => result.set("overflow_y", Overflow.parse(value), important),
-        .ellipsis => {
-            if (eql(value, "ellipsis")) result.set("ellipsis", true, important);
-            if (eql(value, "clip")) result.set("ellipsis", false, important);
-        },
-        .inline_container => {
-            if (eql(value, "inline-size") or eql(value, "size")) result.set("inline_container", true, important);
-            if (eql(value, "normal")) result.set("inline_container", false, important);
-        },
+        inline .overflow_x, .overflow_y => |prop| result.set(@tagName(prop), Overflow.parse(value), important),
+        .ellipsis => result.set("ellipsis", keyword(bool, value, .{ .{ "ellipsis", true }, .{ "clip", false } }), important),
+        .inline_container => result.set("inline_container", keyword(bool, value, .{ .{ "inline-size", true }, .{ "size", true }, .{ "normal", false } }), important),
         .grid_columns => result.set("grid_columns", trackCount(value), important),
-        .grid_row => result.set("grid_row", if (eql(value, "auto")) 0 else positiveIndex(value), important),
-        .grid_start => result.set("grid_start", if (eql(value, "auto")) 0 else positiveIndex(value), important),
+        inline .grid_row, .grid_start => |prop| result.set(@tagName(prop), if (eql(value, "auto")) 0 else positiveIndex(value), important),
         .grid_column => {
             const slash = std.mem.indexOfScalar(u8, value, '/') orelse value.len;
             const left = trim(value[0..slash]);
@@ -1359,26 +923,14 @@ fn parseProperty(result: *Declarations, property: Property, value: []const u8, i
             }), important);
         },
         .fill => result.set("fill", paint(value), important),
-        .opacity => result.set("opacity", factor(value), important),
+        inline .opacity, .grow, .shrink => |prop| result.set(@tagName(prop), factor(value), important),
         .clip_path => result.set("clip_path", Inset.parse(value), important),
-        .pointer_events => {
-            if (eql(value, "none")) result.set("pointer_events", false, important);
-            if (eql(value, "auto")) result.set("pointer_events", true, important);
-        },
-        .visible => {
-            if (eql(value, "hidden") or eql(value, "collapse")) result.set("visible", false, important);
-            if (eql(value, "visible")) result.set("visible", true, important);
-        },
-        .list_marker => {
-            if (eql(value, "none")) result.set("list_marker", false, important);
-            if (eql(value, "disc") or eql(value, "decimal")) result.set("list_marker", true, important);
-        },
+        .pointer_events => result.set("pointer_events", keyword(bool, value, .{ .{ "none", false }, .{ "auto", true } }), important),
+        .visible => result.set("visible", keyword(bool, value, .{ .{ "hidden", false }, .{ "collapse", false }, .{ "visible", true } }), important),
+        .list_marker => result.set("list_marker", keyword(bool, value, .{ .{ "none", false }, .{ "disc", true }, .{ "decimal", true } }), important),
         .order => result.set("order", std.fmt.parseInt(i32, value, 10) catch return, important),
         .direction => result.set("direction", keyword(Direction, value, .{ .{ "row", .row }, .{ "column", .column } }), important),
-        .wrap => {
-            if (eql(value, "wrap")) result.set("wrap", true, important);
-            if (eql(value, "nowrap")) result.set("wrap", false, important);
-        },
+        .wrap => result.set("wrap", keyword(bool, value, .{ .{ "wrap", true }, .{ "nowrap", false } }), important),
         .align_items => result.set("align_items", Align.parse(value), important),
         .align_self => result.set("align_self", if (eql(value, "auto")) .auto else Align.parse(value), important),
         .justify => {
@@ -1389,47 +941,32 @@ fn parseProperty(result: *Declarations, property: Property, value: []const u8, i
             }), important);
         },
         .flex => parseFlex(result, value, important),
-        .gap => {
-            var parts = Parts{ .remaining = value };
-            const rows = Length.parse(parts.next() orelse return) orelse return;
-            const columns = if (parts.next()) |part| Length.parse(part) orelse return else rows;
-            if (parts.next() != null) return;
-            result.set("row_gap", rows, important);
-            result.set("column_gap", columns, important);
-        },
-        .margin => setSides(result, "margin_", value, important),
-        .padding => setSides(result, "padding_", value, important),
-        .margin_inline => setPair(result, "margin_", "left", "right", value, important),
-        .margin_block => setPair(result, "margin_", "top", "bottom", value, important),
-        .padding_inline => setPair(result, "padding_", "left", "right", value, important),
-        .padding_block => setPair(result, "padding_", "top", "bottom", value, important),
-        .margin_left => result.set("margin_left", sideLength("margin_left", value), important),
-        .margin_right => result.set("margin_right", sideLength("margin_right", value), important),
-        .margin_top => result.set("margin_top", sideLength("margin_top", value), important),
-        .margin_bottom => result.set("margin_bottom", sideLength("margin_bottom", value), important),
-        .padding_left => result.set("padding_left", sideLength("padding_left", value), important),
-        .padding_right => result.set("padding_right", sideLength("padding_right", value), important),
-        .padding_top => result.set("padding_top", sideLength("padding_top", value), important),
-        .padding_bottom => result.set("padding_bottom", sideLength("padding_bottom", value), important),
-        .column_gap => result.set("column_gap", sideLength("column_gap", value), important),
-        .row_gap => result.set("row_gap", sideLength("row_gap", value), important),
-        .top => result.set("top", sideLength("top", value), important),
-        .right => result.set("right", sideLength("right", value), important),
-        .left => result.set("left", sideLength("left", value), important),
+        inline .gap, .margin, .padding, .margin_inline, .margin_block, .padding_inline, .padding_block => |prop| setLengths(result, prop, value, important),
+        inline .margin_left, .margin_right, .margin_top, .margin_bottom => |prop| result.set(@tagName(prop), marginLength(value), important),
         .basis => result.set("basis", FlexBasis.parse(value), important),
-        .grow => result.set("grow", factor(value), important),
-        .shrink => result.set("shrink", factor(value), important),
     }
 }
 
-fn setPair(decl: *Declarations, comptime prefix: []const u8, comptime start: []const u8, comptime end: []const u8, value: []const u8, important: bool) void {
-    // The layout engine currently uses horizontal, left-to-right writing.
+// Parse the whole shorthand before committing any part of it. The targets
+// are in CSS order, so omitted bottom and left repeat top and right.
+fn setLengths(decl: *Declarations, comptime property: Property, value: []const u8, important: bool) void {
+    const targets = comptime propertyTargets(property);
+    const parseLength = switch (property) {
+        .margin, .margin_inline, .margin_block => marginLength,
+        else => Length.parse,
+    };
     var parts = Parts{ .remaining = value };
-    const first = sideLength(prefix, parts.next() orelse return) orelse return;
-    const second = if (parts.next()) |part| sideLength(prefix, part) orelse return else first;
+    var lengths: [targets.len]Length = undefined;
+    inline for (0..targets.len) |i| {
+        lengths[i] = if (parts.next()) |part| parseLength(part) orelse return else switch (i) {
+            0 => return,
+            1, 2 => lengths[0],
+            3 => lengths[1],
+            else => unreachable,
+        };
+    }
     if (parts.next() != null) return;
-    decl.set(prefix ++ start, first, important);
-    decl.set(prefix ++ end, second, important);
+    inline for (targets, 0..) |field, i| decl.set(@tagName(field), lengths[i], important);
 }
 
 fn keyword(comptime T: type, value: []const u8, comptime cases: anytype) ?T {
@@ -1506,53 +1043,11 @@ fn parseFlex(decl: *Declarations, value: []const u8, important: bool) void {
     decl.set("basis", basis, important);
 }
 
-fn sideLength(comptime property: []const u8, value: []const u8) ?Length {
-    if (comptime std.mem.startsWith(u8, property, "margin_")) {
-        if (eql(value, "auto")) return .{ .value = 0, .unit = .auto };
-        const negative = std.mem.startsWith(u8, value, "-");
-        var length = Length.parse(if (negative) value[1..] else value) orelse return null;
-        if (negative) length.value = -length.value;
-        return length;
-    }
-    return Length.parse(value);
-}
-
-fn setSides(decl: *Declarations, comptime prefix: []const u8, value: []const u8, important: bool) void {
-    var parts = Parts{ .remaining = value };
-    const top = sideLength(prefix, parts.next() orelse return) orelse return;
-    const right = if (parts.next()) |part| sideLength(prefix, part) orelse return else top;
-    const bottom = if (parts.next()) |part| sideLength(prefix, part) orelse return else top;
-    const left = if (parts.next()) |part| sideLength(prefix, part) orelse return else right;
-    if (parts.next() != null) return;
-    decl.set(prefix ++ "top", top, important);
-    decl.set(prefix ++ "right", right, important);
-    decl.set(prefix ++ "bottom", bottom, important);
-    decl.set(prefix ++ "left", left, important);
-}
-fn cssBlockEnd(css: []const u8, start: usize) ?usize {
-    var depth: usize = 1;
-    var quote: u8 = 0;
-    var i = start;
-    while (i < css.len) : (i += 1) {
-        const byte = css[i];
-        if (quote != 0) {
-            if (byte == '\\') {
-                i += 1;
-            } else if (byte == quote) quote = 0;
-            continue;
-        }
-        switch (byte) {
-            '\\' => i += 1,
-            '\'', '"' => quote = byte,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if (depth == 0) return i;
-            },
-            else => {},
-        }
-    }
-    return null;
+fn marginLength(value: []const u8) ?Length {
+    if (!std.mem.startsWith(u8, value, "-")) return sizeValue(value);
+    var length = Length.parse(value[1..]) orelse return null;
+    length.value = -length.value;
+    return length;
 }
 
 pub fn paint(value: []const u8) ?u32 {

@@ -192,13 +192,9 @@ fn parseSelectorInner(allocator: Allocator, value: []const u8, depth: u8) Alloca
         while (compound.len > 0) {
             const character = compound[0];
             if (character == '[') {
-                var quote: u8 = 0;
+                var quoting: tokens.Quoting = .{};
                 const close = for (compound[1..], 1..) |c, i| {
-                    if (quote != 0) {
-                        if (c == quote) quote = 0;
-                    } else if (c == '"' or c == '\'') {
-                        quote = c;
-                    } else if (c == ']') break i;
+                    if (!quoting.consume(c) and c == ']') break i;
                 } else return null;
                 const attribute = AttributeTest.parse(compound[1..close]) orelse return null;
                 specificity += 1 << 20;
