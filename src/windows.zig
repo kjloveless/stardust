@@ -38,6 +38,8 @@ const CacheHeaders = @import("resource_cache.zig").Headers;
 extern fn browser_frame(u64) void;
 extern fn browser_cache_path([*:0]const u8) void;
 extern fn browser_network_response(u64, c_uint, ?[*:0]const u8, ?[*:0]const u8, ?[*]const u8, usize, ?[*:0]const u8, ?[*:0]const u8, ?[*]const [*:0]const u8, usize, ?*const CacheHeaders) void;
+extern fn win_create_child(parent: win.HWND, class: [*:0]const u16, label: [*:0]const u16, extended: win.DWORD, style: win.DWORD, id: usize) win.HWND;
+extern fn win_cursor(interactive: bool) win.HCURSOR;
 extern fn win_graphics_start() bool;
 extern fn win_graphics_stop() void;
 extern fn win_paint(win.HWND, f32, f32) void;
@@ -115,9 +117,9 @@ export fn platform_run() c_int {
     openCache();
     const instance = win.GetModuleHandleW(null);
     if (!register(instance, wide("StardustWindow"), windowProc) or !register(instance, wide("StardustPage"), pageProc))
-        return 1;
+        return startupFailure("register window class");
     window = win.CreateWindowExW(0, wide("StardustWindow"), wide("Stardust"), win.WS_OVERLAPPEDWINDOW | win.WS_CLIPCHILDREN, win.CW_USEDEFAULT, win.CW_USEDEFAULT, 1000, 720, null, null, instance, null);
-    if (window == null) return 1;
+    if (window == null) return startupFailure("create browser window");
     _ = win.ShowWindow(window, win.SW_SHOW);
     _ = win.UpdateWindow(window);
     browser_start();
@@ -126,7 +128,7 @@ export fn platform_run() c_int {
     var msg: win.MSG = undefined;
     while (true) {
         const result = win.GetMessageW(&msg, null, 0, 0);
-        if (result < 0) return 1;
+        if (result < 0) return startupFailure("read window messages");
         if (result == 0) break;
         if (handleShortcut(msg)) continue;
         _ = win.TranslateMessage(&msg);
@@ -135,19 +137,26 @@ export fn platform_run() c_int {
     return 0;
 }
 
+fn startupFailure(stage: []const u8) c_int {
+    const code = win.GetLastError();
+    var buf: [192]u8 = undefined;
+    showError(std.fmt.bufPrint(&buf, "Could not {s} (Windows error {d}).", .{ stage, code }) catch "Window initialization failed.");
+    return 1;
+}
+
 fn register(instance: win.HINSTANCE, name: [*:0]const u16, procedure: win.WNDPROC) bool {
     var class: win.WNDCLASSEXW = std.mem.zeroes(win.WNDCLASSEXW);
     class.cbSize = @sizeOf(win.WNDCLASSEXW);
     class.hInstance = instance;
     class.lpszClassName = name;
     class.lpfnWndProc = procedure;
-    class.hCursor = win.LoadCursorW(null, @ptrFromInt(32512));
+    class.hCursor = win_cursor(false);
     class.hbrBackground = win.GetSysColorBrush(win.COLOR_WINDOW);
     return win.RegisterClassExW(&class) != 0;
 }
 
 fn child(owner: win.HWND, class: [*:0]const u16, label: [*:0]const u16, style: win.DWORD, id: usize) win.HWND {
-    return win.CreateWindowExW(if (id == 1) win.WS_EX_CLIENTEDGE else 0, class, label, @as(win.DWORD, @bitCast(@as(c_long, win.WS_CHILD | win.WS_VISIBLE))) | style, 0, 0, 0, 0, owner, if (id > 0) @ptrFromInt(id) else null, win.GetModuleHandleW(null), null);
+    return win_create_child(owner, class, label, if (id == 1) win.WS_EX_CLIENTEDGE else 0, style, id);
 }
 
 fn windowProc(hwnd: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) callconv(.winapi) win.LRESULT {
@@ -338,7 +347,7 @@ fn pageProc(hwnd: win.HWND, message: win.UINT, wparam: win.WPARAM, lparam: win.L
                 win.ScreenToClient(hwnd, &cursor) != 0)
             {
                 const interactive = browser_interactive(@floatFromInt(cursor.x + scroll_x), @floatFromInt(cursor.y + scroll));
-                _ = win.SetCursor(win.LoadCursorW(null, @ptrFromInt(if (interactive) @as(usize, 32649) else 32512)));
+                _ = win.SetCursor(win_cursor(interactive));
                 return 1;
             }
             return win.DefWindowProcW(hwnd, message, wparam, lparam);
@@ -501,7 +510,7 @@ fn setText(handle: win.HWND, text: []const u8) void {
     _ = win.SetWindowTextW(handle, utf16.ptr);
 }
 
-fn showError(text: [:0]const u8) void {
+fn showError(text: []const u8) void {
     const utf16 = std.unicode.utf8ToUtf16LeAllocZ(allocator, text) catch return;
     defer allocator.free(utf16);
     _ = win.MessageBoxW(null, utf16.ptr, wide("Stardust"), win.MB_OK | win.MB_ICONERROR);
@@ -560,11 +569,11 @@ export fn platform_form_open(id: u32, rect: Rect, kind: c_int, value: [*:0]const
     platform_form_close();
     const value_w = std.unicode.utf8ToUtf16LeAllocZ(allocator, std.mem.span(value)) catch return;
     defer allocator.free(value_w);
-    const style: win.DWORD = @as(win.DWORD, win.WS_CHILD | win.WS_VISIBLE | win.WS_TABSTOP) |
+    const style: win.DWORD = @as(win.DWORD, win.WS_TABSTOP) |
         (if (kind == 3) @as(win.DWORD, win.ES_MULTILINE | win.ES_AUTOVSCROLL | win.ES_WANTRETURN | win.WS_VSCROLL) else win.ES_AUTOHSCROLL) |
         (if (kind == 2) @as(win.DWORD, win.ES_PASSWORD) else 0) |
         (if (read_only) @as(win.DWORD, win.ES_READONLY) else 0);
-    form_editor = win.CreateWindowExW(win.WS_EX_CLIENTEDGE, wide("EDIT"), value_w.ptr, style, 0, 0, 0, 0, view, @ptrFromInt(form_editor_id), win.GetModuleHandleW(null), null);
+    form_editor = win_create_child(view, wide("EDIT"), value_w.ptr, win.WS_EX_CLIENTEDGE, style, form_editor_id);
     if (form_editor == null) return;
     editor_node = id;
     editor_kind = kind;

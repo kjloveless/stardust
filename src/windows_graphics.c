@@ -7,6 +7,18 @@
 #include <limits.h>
 #include "platform.h"
 
+// Child IDs and cursor resource IDs are integers in pointer-shaped Win32
+// parameters. They need not satisfy Zig's pointer alignment checks.
+HWND win_create_child(HWND parent, LPCWSTR class_name, LPCWSTR label,
+                      DWORD extended, DWORD style, UINT_PTR id) {
+    return CreateWindowExW(extended, class_name, label, WS_CHILD | WS_VISIBLE | style,
+                           0, 0, 0, 0, parent, (HMENU)id, GetModuleHandleW(NULL), NULL);
+}
+
+HCURSOR win_cursor(bool interactive) {
+    return LoadCursorW(NULL, MAKEINTRESOURCEW(interactive ? 32649 : 32512));
+}
+
 static ID2D1Factory *factory;
 static IDWriteFactory *text_factory;
 static IWICImagingFactory *image_factory;

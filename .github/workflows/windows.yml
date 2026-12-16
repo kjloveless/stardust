@@ -35,6 +35,9 @@ jobs:
         run: |
           $runtime = Resolve-Path ".zig-cache/windows-jsc/$env:STARDUST_WEBKIT_REVISION/runtime"
           zig build test smoke-jsc smoke-browser "-Djsc-dir=$runtime" -Doptimize=ReleaseSafe
+      - name: Verify native browser window startup
+        shell: pwsh
+        run: ./tools/test-windows-startup.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Stardust-windows-x64
